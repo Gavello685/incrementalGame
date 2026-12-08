@@ -165,7 +165,6 @@ const hud = new Hud(app, {
 
 const scene = new WorkbenchScene(hud.getThreeHost())
 const readouts = new Readouts(hud.readoutLayer())
-scene.rig.onWalkAway = () => setScreenMode('walk')
 scene.rig.onLockChange = () => updateStatus()
 scene.rig.onWheelOverride = (e) => {
   if (!hand || screenMode !== 'bench') return false
@@ -743,7 +742,7 @@ function updateHoverVisuals(): void {
 }
 
 const BENCH_HINTS =
-  '<kbd>R</kbd>turn part <kbd>X</kbd>knife <kbd>C</kbd>catalogue <kbd>Space</kbd>pick up finished board <kbd>Ctrl Z</kbd>undo <kbd>Esc</kbd>stand up'
+  '<kbd>W A S D</kbd>or drag the desk to look around <kbd>Wheel</kbd>zoom <kbd>H</kbd>recentre · <kbd>R</kbd>turn part <kbd>X</kbd>knife <kbd>C</kbd>catalogue <kbd>Space</kbd>pick up board <kbd>Ctrl Z</kbd>undo <kbd>E</kbd>stand up'
 
 function updateStatus(): void {
   if (screenMode === 'walk') {
@@ -836,7 +835,7 @@ function updateCursor(): void {
   else if (hand) c.style.cursor = 'grabbing'
   else if (knife) c.style.cursor = 'crosshair'
   else if (hoverIt && hoverIt.kind !== 'desk' && !(hoverIt.kind === 'board' && hoverIt.cell && !componentAt(board, hoverIt.cell))) c.style.cursor = 'pointer'
-  else c.style.cursor = hoverIt?.kind === 'board' ? 'crosshair' : 'default'
+  else c.style.cursor = hoverIt?.kind === 'board' ? 'crosshair' : 'grab'
 }
 
 // ── Pointer input on the 3D view ──────────────────────────────
@@ -906,6 +905,7 @@ canvas.addEventListener('pointerdown', (ev) => {
 
   if (!it) {
     if (hand) returnHand()
+    else startDeskPan(ev)
     return
   }
   switch (it.kind) {
@@ -953,9 +953,18 @@ canvas.addEventListener('pointerdown', (ev) => {
     case 'desk':
     case 'pack':
       if (hand) returnHand()
+      else startDeskPan(ev)
       return
   }
 })
+
+/** Left-drag on bare desk slides the view around, like moving a map. */
+function startDeskPan(ev: PointerEvent): void {
+  if (scene.rig.beginGrabPan(ev.clientX, ev.clientY, ev.pointerId)) {
+    press = null
+    canvas.style.cursor = 'grabbing'
+  }
+}
 
 canvas.addEventListener('pointermove', (ev) => {
   const { x, y } = screenPoint(ev)
@@ -1025,6 +1034,7 @@ window.addEventListener('pointerup', (ev) => {
     return
   }
   if (ev.button !== 0) return
+  if (screenMode === 'bench') requestAnimationFrame(updateCursor)
   const p = press
   press = null
   if (stroke) {
@@ -1150,6 +1160,10 @@ window.addEventListener('keydown', (e) => {
   if (scene.inspecting) return
   if (screenMode === 'walk') {
     if (e.code === 'KeyE') setScreenMode('bench')
+    return
+  }
+  if (e.code === 'KeyE') {
+    setScreenMode('walk')
     return
   }
   if (e.code === 'KeyR') rotateHand(e.shiftKey ? 3 : 1)

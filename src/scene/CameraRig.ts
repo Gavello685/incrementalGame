@@ -24,8 +24,9 @@ const TRANSITION_TIME = 0.75
  * Two camera modes that blend smoothly into each other:
  * - walk:  first-person stroll around the shop (click locks the mouse to look,
  *          WASD to move, Esc frees it; RMB drag still works as a fallback)
- * - bench: seated at the desk, framing the protoboard in the free screen area
- *          between HUD panels (RMB drag orbits a little, wheel zooms)
+ * - bench: seated at the desk, framing the protoboard. The view can slide
+ *          around the desk (drag the desk, middle-drag, WASD/arrows), orbit
+ *          (RMB drag) and zoom toward the cursor (wheel).
  */
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera
@@ -46,6 +47,14 @@ export class CameraRig {
   private benchYaw = 0
   private benchPitch = 0.95
   private benchZoom = 1
+  /** Slide of the bench view across the desk, added to the framing target. */
+  private benchPan = new THREE.Vector3()
+  private panVel = new THREE.Vector3()
+  /** Desk-top area the view centre may slide over. */
+  private panArea = { minX: -0.62, maxX: 0.62, minZ: -0.32, maxZ: 0.36 }
+  /** Grab-the-desk pan: the desk point held under the cursor. */
+  private grab: { anchor: THREE.Vector3; pointerId: number; button: number } | null = null
+  private raycaster = new THREE.Raycaster()
   private insets: ScreenInsets = { left: 0, right: 0, top: 0, bottom: 0 }
 
   // Blend
@@ -60,8 +69,6 @@ export class CameraRig {
   private dom: HTMLElement
   private viewport = { w: 1, h: 1 }
 
-  /** Called when the player starts walking while seated (to leave the bench). */
-  onWalkAway: (() => void) | null = null
   /** While set, keys don't move the camera (typing on a form, reading). */
   blockKeys = false
   /** Return true to use the wheel for something else (turning a held part). */
@@ -77,6 +84,10 @@ export class CameraRig {
     window.addEventListener('keyup', this.onKeyUp)
     window.addEventListener('blur', () => this.keys.clear())
     dom.addEventListener('contextmenu', (e) => e.preventDefault())
+    // No browser autoscroll on middle-drag: it pans the desk instead.
+    dom.addEventListener('mousedown', (e) => {
+      if (e.button === 1) e.preventDefault()
+    })
     dom.addEventListener('pointerdown', this.onPointerDown)
     window.addEventListener('pointerup', this.onPointerUp)
     window.addEventListener('pointermove', this.onPointerMove)
@@ -124,6 +135,11 @@ export class CameraRig {
     this.benchHalfD = halfD
   }
 
+  /** Limit where the bench view can slide to (world x/z of the view centre). */
+  setPanArea(area: { minX: number; maxX: number; minZ: number; maxZ: number }): void {
+    this.panArea = area
+  }
+
   setMode(mode: CameraMode): void {
     if (mode === this.mode) return
     this.fromPos.copy(this.camera.position)
@@ -137,6 +153,9 @@ export class CameraRig {
       this.benchYaw = 0
       this.benchPitch = 0.95
       this.benchZoom = 1
+      this.benchPan.set(0, 0, 0)
+      this.panVel.set(0, 0, 0)
+      this.grab = null
       if (this.pointerLocked) document.exitPointerLock()
     }
   }
@@ -146,6 +165,8 @@ export class CameraRig {
       this.benchYaw = 0
       this.benchPitch = 0.95
       this.benchZoom = 1
+      this.benchPan.set(0, 0, 0)
+      this.panVel.set(0, 0, 0)
     } else {
       this.walkPos.set(0.05, 1.5, 1.2)
       this.walkYaw = 0
@@ -162,7 +183,73 @@ export class CameraRig {
 
   /** Whether the user is currently dragging the view (suppresses clicks). */
   isLooking(): boolean {
-    return this.dragging || this.pointerLocked
+    return this.dragging || this.pointerLocked || this.grab !== null
+  }
+
+  /** Whether the bench view has been slid, turned or zoomed away from the default. */
+  get benchMoved(): boolean {
+    return this.benchPan.lengthSq() > 1e-6 || Math.abs(this.benchYaw) > 0.01 || Math.abs(this.benchZoom - 1) > 0.01 || Math.abs(this.benchPitch - 0.95) > 0.01
+  }
+
+  /**
+   * Start sliding the bench view by holding the desk under the cursor (left
+   * drag on empty desk, or middle drag anywhere). Returns false if the cursor
+   * isn't over the desk plane.
+   */
+  beginGrabPan(clientX: number, clientY: number, pointerId: number, button = 0): boolean {
+    if (this.mode !== 'bench' || this.blendT < 1) return false
+    const anchor = this.deskHit(clientX, clientY)
+    if (!anchor) return false
+    this.grab = { anchor, pointerId, button }
+    this.panVel.set(0, 0, 0)
+    try {
+      this.dom.setPointerCapture(pointerId)
+    } catch {
+      /* ignore */
+    }
+    return true
+  }
+
+  private dragGrabPan(clientX: number, clientY: number): void {
+    if (!this.grab) return
+    const hit = this.deskHit(clientX, clientY)
+    if (!hit) return
+    this.benchPan.x += this.grab.anchor.x - hit.x
+    this.benchPan.z += this.grab.anchor.z - hit.z
+    this.clampPan()
+    this.applyPose(this.benchPose(), 1)
+  }
+
+  private endGrabPan(): void {
+    if (!this.grab) return
+    try {
+      this.dom.releasePointerCapture(this.grab.pointerId)
+    } catch {
+      /* ignore */
+    }
+    this.grab = null
+  }
+
+  /** Where a screen point meets the desk-top plane, with the current camera. */
+  private deskHit(clientX: number, clientY: number): THREE.Vector3 | null {
+    const rect = this.dom.getBoundingClientRect()
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1)
+    this.camera.updateMatrixWorld()
+    this.raycaster.setFromCamera(ndc, this.camera)
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.benchTarget.y)
+    const out = new THREE.Vector3()
+    const r = this.raycaster.ray
+    // Only accept hits in front of the camera at a sensible range.
+    if (!r.intersectPlane(plane, out) || out.distanceTo(r.origin) > 6) return null
+    return out
+  }
+
+  private clampPan(): void {
+    const a = this.panArea
+    const t = this.benchTarget
+    this.benchPan.x = THREE.MathUtils.clamp(this.benchPan.x, a.minX - t.x, a.maxX - t.x)
+    this.benchPan.z = THREE.MathUtils.clamp(this.benchPan.z, a.minZ - t.z, a.maxZ - t.z)
+    this.benchPan.y = 0
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -176,7 +263,6 @@ export class CameraRig {
       if (this.pointerLocked) this.unlockPointer()
       else this.lockPointer()
     }
-    if (this.mode === 'bench' && isMoveKey(e.code)) this.onWalkAway?.()
   }
 
   private onKeyUp = (e: KeyboardEvent): void => {
@@ -184,6 +270,11 @@ export class CameraRig {
   }
 
   private onPointerDown = (e: PointerEvent): void => {
+    if (e.button === 1 && this.mode === 'bench') {
+      e.preventDefault()
+      this.beginGrabPan(e.clientX, e.clientY, e.pointerId, 1)
+      return
+    }
     if (e.button === 2) {
       this.dragging = true
       try {
@@ -195,6 +286,7 @@ export class CameraRig {
   }
 
   private onPointerUp = (e: PointerEvent): void => {
+    if (this.grab && e.button === this.grab.button) this.endGrabPan()
     if (e.button === 2) {
       this.dragging = false
       try {
@@ -206,6 +298,10 @@ export class CameraRig {
   }
 
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.grab) {
+      this.dragGrabPan(e.clientX, e.clientY)
+      return
+    }
     if (!this.dragging && !this.pointerLocked) return
     const dx = e.movementX || 0
     const dy = e.movementY || 0
@@ -221,8 +317,18 @@ export class CameraRig {
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault()
     if (this.onWheelOverride?.(e)) return
-    if (this.mode === 'bench') {
-      this.benchZoom = THREE.MathUtils.clamp(this.benchZoom * Math.exp(e.deltaY * 0.0012), 0.45, 1.8)
+    if (this.mode === 'bench' && this.blendT >= 1) {
+      // Zoom toward the point under the cursor, like a map.
+      const before = this.deskHit(e.clientX, e.clientY)
+      this.benchZoom = THREE.MathUtils.clamp(this.benchZoom * Math.exp(e.deltaY * 0.0012), 0.38, 3.2)
+      this.applyPose(this.benchPose(), 1)
+      const after = before ? this.deskHit(e.clientX, e.clientY) : null
+      if (before && after) {
+        this.benchPan.x += before.x - after.x
+        this.benchPan.z += before.z - after.z
+        this.clampPan()
+        this.applyPose(this.benchPose(), 1)
+      }
     }
   }
 
@@ -255,8 +361,9 @@ export class CameraRig {
       Math.sin(p),
       Math.cos(this.benchYaw) * Math.cos(p),
     ).multiplyScalar(d)
-    const pos = this.benchTarget.clone().add(offset)
-    const m = new THREE.Matrix4().lookAt(pos, this.benchTarget, new THREE.Vector3(0, 1, 0))
+    const centre = this.benchTarget.clone().add(this.benchPan)
+    const pos = centre.clone().add(offset)
+    const m = new THREE.Matrix4().lookAt(pos, centre, new THREE.Vector3(0, 1, 0))
     return { pos, quat: new THREE.Quaternion().setFromRotationMatrix(m), fov: BENCH_FOV }
   }
 
@@ -277,6 +384,7 @@ export class CameraRig {
 
   update(dt: number): void {
     if (this.mode === 'walk') this.updateWalk(dt)
+    else this.updateBenchPan(dt)
 
     const target = this.mode === 'walk' ? this.walkPose() : this.benchPose()
     const targetOffset = this.mode === 'bench' ? 1 : 0
@@ -314,6 +422,30 @@ export class CameraRig {
     this.walkPos.z = THREE.MathUtils.clamp(this.walkPos.z, this.bounds.minZ, this.bounds.maxZ)
   }
 
+  /** WASD / arrows slide the bench view across the desk. */
+  private updateBenchPan(dt: number): void {
+    const wish = new THREE.Vector3()
+    if (!this.grab) {
+      const forward = new THREE.Vector3(-Math.sin(this.benchYaw), 0, -Math.cos(this.benchYaw))
+      const right = new THREE.Vector3(Math.cos(this.benchYaw), 0, -Math.sin(this.benchYaw))
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) wish.add(forward)
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) wish.sub(forward)
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) wish.add(right)
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) wish.sub(right)
+    }
+    if (wish.lengthSq() > 0) {
+      const fast = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 2 : 1
+      // Speed scales with zoom so it feels the same close up and far out.
+      wish.normalize().multiplyScalar(0.45 * this.benchZoom * fast)
+      this.panVel.lerp(wish, 1 - Math.exp(-14 * dt))
+    } else {
+      this.panVel.multiplyScalar(Math.exp(-12 * dt))
+      if (this.panVel.lengthSq() < 1e-8) return
+    }
+    this.benchPan.addScaledVector(this.panVel, dt)
+    this.clampPan()
+  }
+
   /** Where the player is looking in walk mode (for "look at the desk" prompts). */
   walkForward(): THREE.Vector3 {
     return new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion)
@@ -324,9 +456,7 @@ function easeInOut(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
 }
 
-function isMoveKey(code: string): boolean {
-  return ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)
-}
+
 
 export function isTyping(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null

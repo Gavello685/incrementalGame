@@ -95,9 +95,13 @@ Almost everything happens in the world rather than in menus.
 | Bench       | **C**                       | Read the catalogue                        |
 | Bench       | **Space**                   | Pick up the finished board                |
 | Bench       | Ctrl/Cmd+**Z**              | Undo                                      |
-| Bench       | Right-drag / wheel          | Orbit / zoom the board                    |
+| Bench       | Drag bare desk / WASD       | Slide the view around the desk            |
+| Bench       | Middle-drag                 | Slide the view (from anywhere)            |
+| Bench       | Wheel                       | Zoom toward the cursor                    |
+| Bench       | Right-drag                  | Orbit                                     |
 | Bench       | **Esc**                     | Put down paper / part / knife, then stand |
-| Anywhere    | **H**                       | Reset camera                              |
+| Bench       | **E**                       | Stand up                                  |
+| Anywhere    | **H**                       | Recentre the camera                       |
 
 ## Code map
 
