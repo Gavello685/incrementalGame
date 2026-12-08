@@ -68,6 +68,7 @@ export class BoardView {
   private hitPlane: THREE.Mesh
   width = 8
   height = 6
+  private brand = ''
 
   constructor() {
     this.root.add(this.surface)
@@ -117,6 +118,18 @@ export class BoardView {
     }
   }
 
+  /** The business name printed in the board's silkscreen. */
+  setBrand(name: string): void {
+    if (name === this.brand) return
+    this.brand = name
+    if (!this.slab) return
+    this.pcbTexture?.dispose()
+    this.pcbTexture = makePcbTexture(this.width, this.height, CELL, BOARD_MARGIN + PAD_RADIUS, name)
+    const top = (this.slab.material as THREE.MeshStandardMaterial[])[2]
+    top.map = this.pcbTexture
+    top.needsUpdate = true
+  }
+
   /** Rebuild the bare board for a new size. */
   setSize(width: number, height: number): void {
     if (this.slab && width === this.width && height === this.height) return
@@ -137,7 +150,7 @@ export class BoardView {
       this.slab.removeFromParent()
     }
     this.pcbTexture?.dispose()
-    this.pcbTexture = makePcbTexture(width, height, CELL, BOARD_MARGIN + PAD_RADIUS)
+    this.pcbTexture = makePcbTexture(width, height, CELL, BOARD_MARGIN + PAD_RADIUS, this.brand)
     const edge = cachedMat('pcb-edge', () => new THREE.MeshStandardMaterial({ color: 0xd7c98f, roughness: 0.7 }))
     const top = new THREE.MeshStandardMaterial({ map: this.pcbTexture, roughness: 0.42, metalness: 0.05 })
     const bottom = cachedMat('pcb-bottom', () => new THREE.MeshStandardMaterial({ color: 0x0f5a35, roughness: 0.6 }))
@@ -206,6 +219,19 @@ export class BoardView {
     const v = this.cellToLocal(cell)
     v.y = PAD_HEIGHT
     return this.surface.localToWorld(v)
+  }
+
+  /** The invisible plane over the pads (for shared raycasts). */
+  get hitTarget(): THREE.Object3D {
+    return this.hitPlane
+  }
+
+  /** World anchor above a placed part (for readout tags). */
+  partAnchor(uid: string): THREE.Vector3 | null {
+    const g = this.parts.get(uid)
+    if (!g) return null
+    const box = new THREE.Box3().setFromObject(g)
+    return new THREE.Vector3((box.min.x + box.max.x) / 2, box.max.y + 0.004, (box.min.z + box.max.z) / 2)
   }
 
   hitTest(raycaster: THREE.Raycaster): boolean {

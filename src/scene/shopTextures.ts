@@ -302,7 +302,7 @@ export function whiteboardTexture(): THREE.CanvasTexture {
   })
 }
 
-export function shopSignTexture(): THREE.CanvasTexture {
+export function shopSignTexture(name = ''): THREE.CanvasTexture {
   return paint(1024, 256, (ctx) => {
     ctx.fillStyle = '#243447'
     ctx.fillRect(0, 0, 1024, 256)
@@ -311,8 +311,14 @@ export function shopSignTexture(): THREE.CanvasTexture {
     ctx.strokeRect(14, 14, 996, 228)
     ctx.fillStyle = '#ffb347'
     ctx.textAlign = 'center'
-    ctx.font = 'bold 110px serif'
-    ctx.fillText('Blinky Bench', 512, 150)
+    const title = name || 'Your Name Here'
+    let size = 110
+    ctx.font = `bold ${size}px serif`
+    while (size > 40 && ctx.measureText(title).width > 940) {
+      size -= 4
+      ctx.font = `bold ${size}px serif`
+    }
+    ctx.fillText(title, 512, 150)
     ctx.font = '36px sans-serif'
     ctx.fillStyle = '#e9e2d6'
     ctx.fillText('custom circuits · est. today', 512, 212)

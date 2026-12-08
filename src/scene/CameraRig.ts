@@ -44,7 +44,7 @@ export class CameraRig {
   private benchHalfW = 0.07
   private benchHalfD = 0.055
   private benchYaw = 0
-  private benchPitch = 1.02
+  private benchPitch = 0.95
   private benchZoom = 1
   private insets: ScreenInsets = { left: 0, right: 0, top: 0, bottom: 0 }
 
@@ -62,6 +62,10 @@ export class CameraRig {
 
   /** Called when the player starts walking while seated (to leave the bench). */
   onWalkAway: (() => void) | null = null
+  /** While set, keys don't move the camera (typing on a form, reading). */
+  blockKeys = false
+  /** Return true to use the wheel for something else (turning a held part). */
+  onWheelOverride: ((e: WheelEvent) => boolean) | null = null
 
   constructor(camera: THREE.PerspectiveCamera, dom: HTMLElement, bounds: WalkBounds) {
     this.camera = camera
@@ -131,7 +135,7 @@ export class CameraRig {
     this.velocity.set(0, 0, 0)
     if (mode === 'bench') {
       this.benchYaw = 0
-      this.benchPitch = 1.02
+      this.benchPitch = 0.95
       this.benchZoom = 1
       if (this.pointerLocked) document.exitPointerLock()
     }
@@ -140,7 +144,7 @@ export class CameraRig {
   resetView(): void {
     if (this.mode === 'bench') {
       this.benchYaw = 0
-      this.benchPitch = 1.02
+      this.benchPitch = 0.95
       this.benchZoom = 1
     } else {
       this.walkPos.set(0.05, 1.5, 1.2)
@@ -162,7 +166,10 @@ export class CameraRig {
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (isTyping(e)) return
+    if (isTyping(e) || this.blockKeys) {
+      this.keys.clear()
+      return
+    }
     this.keys.add(e.code)
     if (e.code === 'KeyH' || e.code === 'Home') this.resetView()
     if (e.code === 'KeyV' && this.mode === 'walk') {
@@ -213,6 +220,7 @@ export class CameraRig {
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault()
+    if (this.onWheelOverride?.(e)) return
     if (this.mode === 'bench') {
       this.benchZoom = THREE.MathUtils.clamp(this.benchZoom * Math.exp(e.deltaY * 0.0012), 0.45, 1.8)
     }
@@ -231,7 +239,7 @@ export class CameraRig {
     const availW = Math.max(120, w - this.insets.left - this.insets.right)
     const availH = Math.max(120, h - this.insets.top - this.insets.bottom)
     const tanV = Math.tan(THREE.MathUtils.degToRad(BENCH_FOV / 2))
-    const fill = 0.86
+    const fill = 0.96
     const p = this.benchPitch
     // Apparent extents when looking down at pitch p (yaw ignored: it is small
     // and the user is steering it anyway). The near edge of the board sits

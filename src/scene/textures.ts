@@ -81,6 +81,7 @@ export function makePcbTexture(
   height: number,
   cell: number,
   margin: number,
+  brand = '',
 ): THREE.CanvasTexture {
   const ppm = 96 / cell
   const wM = (width - 1) * cell + 2 * margin
@@ -124,7 +125,16 @@ export function makePcbTexture(
   }
   ctx.textAlign = 'right'
   ctx.font = `bold ${Math.round(px(cell) * 0.22)}px Georgia, serif`
-  ctx.fillText('BLINKY BENCH · PROTO', c.width - px(margin) * 0.5, c.height - px(margin) * 0.42)
+  const label = `${(brand || 'Unnamed workshop').toUpperCase()} · ${width}×${height}`
+  let size = Math.round(px(cell) * 0.22)
+  ctx.font = `bold ${size}px Georgia, serif`
+  // Shrink long names to fit along the bottom margin.
+  const room = c.width - px(margin) * 1.6
+  while (size > 8 && ctx.measureText(label).width > room) {
+    size -= 1
+    ctx.font = `bold ${size}px Georgia, serif`
+  }
+  ctx.fillText(label, c.width - px(margin) * 0.5, c.height - px(margin) * 0.42)
 
   // Board outline in silk.
   ctx.strokeStyle = 'rgba(240, 248, 236, 0.4)'

@@ -35,6 +35,8 @@ export const WIN_Y1 = 2.35
 
 export interface Shop {
   root: THREE.Group
+  /** Repaint the sign over the bench with the business name. */
+  setName(name: string): void
   /** Per-frame: clock hands follow the real time, blinds sway a touch. */
   update(dt: number): void
 }
@@ -204,9 +206,12 @@ export function buildShop(): Shop {
   buildDoor(add, box, trim, brass, x1, doorZ, doorW, doorH)
 
   // ── Back wall: sign, pegboard of tools, posters, notice board ──
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.3), new THREE.MeshStandardMaterial({ map: shopSignTexture(), roughness: 0.6 }))
+  const signMat = new THREE.MeshStandardMaterial({ map: shopSignTexture(), roughness: 0.6 })
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.3), signMat)
   sign.position.set(0, 2.42, z0 + 0.016)
+  sign.userData.dynamic = true
   add(sign)
+  let signName = ''
   box(1.26, 0.36, 0.02, darkMetal, 0, 2.42, z0 + 0.0)
 
   const peg = new THREE.Mesh(
@@ -300,14 +305,10 @@ export function buildShop(): Shop {
     g.rotation.y = ry
     root.add(g)
   }
-  parcel(0.34, 0.22, 0.26, tX - 0.35, 0.88, tZ, 0.1)
-  parcel(0.24, 0.15, 0.2, tX + 0.08, 0.88, tZ - 0.08, -0.2)
+  // Spare flat-packs on the lower shelf; the tabletop is the packing
+  // station (PackingStation.ts).
   parcel(0.3, 0.2, 0.24, tX - 0.2, 0.26, tZ)
   parcel(0.26, 0.18, 0.22, tX + 0.25, 0.26, tZ + 0.02, 0.3)
-  const tape = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.018, 10, 24), std(0xd9c48a, 0.4))
-  tape.rotation.x = Math.PI / 2
-  tape.position.set(tX + 0.42, 0.9, tZ + 0.08)
-  add(tape, true)
 
   // ── Desk chair ────────────────────────────────────────────────
   const chair = buildDeskChair()
@@ -317,6 +318,13 @@ export function buildShop(): Shop {
 
   return {
     root,
+    setName(name: string) {
+      if (name === signName) return
+      signName = name
+      signMat.map?.dispose()
+      signMat.map = shopSignTexture(name)
+      signMat.needsUpdate = true
+    },
     update() {
       const d = new Date()
       const s = d.getSeconds() + d.getMilliseconds() / 1000

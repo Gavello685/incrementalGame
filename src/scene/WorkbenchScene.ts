@@ -6,28 +6,57 @@ import type { CircuitReport } from '../game/Circuit.ts'
 import type { ProductionState } from '../game/Production.ts'
 import { BoardView, type HoverStyle } from './BoardView.ts'
 import { CameraRig, type CameraMode, type ScreenInsets } from './CameraRig.ts'
-import { createOrganizer } from './Organizer.ts'
 import { ProductionLineView, type LineLevels } from './ProductionLineView.ts'
-import { cachedGeo, cachedMat } from './PartMeshes.ts'
+import { createPartMesh } from './PartMeshes.ts'
+import { PartBins, buildBlankStack, buildKnife } from './PartBins.ts'
+import { PackingStation } from './PackingStation.ts'
+import { Paper } from './Paper.ts'
 import { makeWoodTexture } from './textures.ts'
 import { buildLampShade } from './Props.ts'
 import { STREET_FOG } from './Street.ts'
 import { buildShop, ROOM, WINDOWS, WIN_Y0, WIN_Y1, type Shop } from './Shop.ts'
 import { RenderQuality, type Quality } from './Quality.ts'
 import { mergeStatic } from './mergeStatic.ts'
-import { BOARD_THICK, DESK_DEPTH, DESK_HEIGHT, DESK_WIDTH } from './Scale.ts'
+import { DESK_DEPTH, DESK_HEIGHT, DESK_WIDTH } from './Scale.ts'
 
 const DESK_TOP = DESK_HEIGHT
 const DESK_SLAB = 0.04
 const MAT_POS = new THREE.Vector3(0, DESK_TOP + 0.003, 0.04)
 const BOARD_REST = new THREE.Vector3(MAT_POS.x, DESK_TOP + 0.0045, MAT_POS.z)
-const STACK_POS = new THREE.Vector3(0.44, DESK_TOP, -0.2)
-const OUTBOX_POS = new THREE.Vector3(0.44, DESK_TOP, 0.16)
 const LINE_POS = new THREE.Vector3(2.05, 0.86, -0.3)
+/** Front edge of the parts rack, just behind the mat. */
+const BINS_POS = new THREE.Vector3(0, DESK_TOP, -0.058)
+const KNIFE_POS = new THREE.Vector3(0.07, DESK_TOP + 0.0045, 0.165)
+/** Where each blank size rests on the desk (left of the mat). */
+const BLANK_SPOTS: Record<string, [number, number, number]> = {
+  '5x4': [-0.17, -0.005, 0.04],
+  '6x4': [-0.185, 0.1, -0.03],
+  '8x6': [-0.3, -0.03, 0.05],
+  '10x8': [-0.33, 0.13, -0.04],
+}
+/** Note slots to the right of the mat. */
+export const NOTE_SLOTS: Array<[number, number, number]> = [
+  [0.172, 0.045, -0.035],
+  [0.3, 0.03, 0.07],
+  [0.25, 0.19, 0.13],
+]
+const CLIPBOARD_POS = new THREE.Vector3(1.12, 1.02, 0.46)
 
-type BoardAnim =
-  | { kind: 'idle' }
-  | { kind: 'ship'; t: number; midpoint: (() => void) | null }
+/** What is under the pointer. */
+export type Interact =
+  | { kind: 'board'; cell: GridPos | null }
+  | { kind: 'bin'; part: ComponentId }
+  | { kind: 'paper'; paper: Paper; spot: string | null }
+  | { kind: 'blank'; w: number; h: number }
+  | { kind: 'knife' }
+  | { kind: 'pack' }
+  | { kind: 'desk' }
+
+export interface InteractHit {
+  it: Interact
+  point: THREE.Vector3
+  distance: number
+}
 
 export class WorkbenchScene {
   readonly renderer: THREE.WebGLRenderer
@@ -37,15 +66,22 @@ export class WorkbenchScene {
   readonly boardView = new BoardView()
   readonly line = new ProductionLineView()
 
+  readonly bins = new PartBins()
+  readonly packing = new PackingStation()
+  readonly papers = new Set<Paper>()
+  readonly clipboard: Paper
   private boardRoot = new THREE.Group()
   private raycaster = new THREE.Raycaster()
   private pointer = new THREE.Vector2()
   private workTargets: THREE.Object3D[] = []
-  private organizer: THREE.Group | null = null
-  private organizerKey = ''
-  private outboxStack = new THREE.Group()
-  private outboxCount = -1
-  private anim: BoardAnim = { kind: 'idle' }
+  private blankStacks = new Map<string, THREE.Group>()
+  private blankKey = ''
+  private knife: THREE.Group
+  private held: { type: ComponentId; mesh: THREE.Group } | null = null
+  private heldTarget: THREE.Vector3 | null = null
+  private inspected: Paper | null = null
+  private carrying = false
+  private boardDrop = 0
   private clock = 0
   private host: HTMLElement
   private shop: Shop | null = null
@@ -98,7 +134,7 @@ export class WorkbenchScene {
     const deskStatic = new THREE.Group()
     deskStatic.name = 'desk-static'
     for (const o of [...this.scene.children]) {
-      if (before.has(o) || (o as THREE.Light).isLight || o === this.outboxStack || o.children.includes(this.outboxStack)) continue
+      if (before.has(o) || (o as THREE.Light).isLight) continue
       deskStatic.attach(o)
     }
     for (const t of this.workTargets) t.userData.dynamic = true
@@ -111,6 +147,33 @@ export class WorkbenchScene {
 
     this.line.root.position.copy(LINE_POS)
     this.scene.add(this.line.root)
+
+    // Interactive bench pieces (not merged: they change or move).
+    this.bins.root.position.copy(BINS_POS)
+    this.scene.add(this.bins.root)
+    this.knife = buildKnife()
+    this.knife.position.copy(KNIFE_POS)
+    this.knife.rotation.y = 0.35
+    this.scene.add(this.knife)
+    this.scene.add(this.packing.root)
+    this.useEnvOnMetal(this.knife)
+
+    // The assembly line's clipboard on a lectern by the line.
+    const stand = new THREE.Group()
+    const metal = new THREE.MeshStandardMaterial({ color: 0x3b4250, roughness: 0.5, metalness: 0.4 })
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, CLIPBOARD_POS.y - 0.06, 12), metal)
+    post.position.set(CLIPBOARD_POS.x, (CLIPBOARD_POS.y - 0.06) / 2, CLIPBOARD_POS.z - 0.04)
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.02, 24), metal)
+    foot.position.set(CLIPBOARD_POS.x, 0.01, CLIPBOARD_POS.z - 0.04)
+    stand.add(post, foot)
+    stand.traverse((o) => (o.castShadow = true))
+    this.scene.add(stand)
+    this.clipboard = new Paper('clipboard', 0.17, 0.23, { px: 620, backing: { color: 0x8a5a33, pad: 0.012, thick: 0.006 } })
+    this.clipboard.setHome(CLIPBOARD_POS, new THREE.Quaternion().setFromEuler(new THREE.Euler(0.8, 0, 0)), true)
+    this.addPaper(this.clipboard)
+
+    // Carried boards ride along with the camera.
+    this.scene.add(this.camera)
 
     this.resize()
     window.addEventListener('resize', () => this.resize())
@@ -216,7 +279,7 @@ export class WorkbenchScene {
 
     // Anti-static work mat
     const mat = new THREE.Mesh(
-      new THREE.BoxGeometry(0.32, 0.003, 0.25),
+      new THREE.BoxGeometry(0.22, 0.003, 0.18),
       new THREE.MeshStandardMaterial({ color: 0x2c5b8c, roughness: 0.9 }),
     )
     mat.position.copy(MAT_POS).setY(DESK_TOP + 0.0015)
@@ -224,7 +287,7 @@ export class WorkbenchScene {
     this.scene.add(mat)
     this.workTargets.push(mat)
     const grid = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.3, 0.23),
+      new THREE.PlaneGeometry(0.206, 0.166),
       new THREE.MeshStandardMaterial({ color: 0x356aa0, roughness: 0.95, transparent: true, opacity: 0.5 }),
     )
     grid.rotation.x = -Math.PI / 2
@@ -233,46 +296,9 @@ export class WorkbenchScene {
   }
 
   private buildProps(): void {
-    // Blank board stack
-    const blankMat = new THREE.MeshStandardMaterial({ color: 0x16804d, roughness: 0.5 })
-    for (let i = 0; i < 5; i++) {
-      const b = new THREE.Mesh(new THREE.BoxGeometry(0.15, BOARD_THICK, 0.12), blankMat)
-      b.position.set(STACK_POS.x, STACK_POS.y + 0.001 + i * 0.0025, STACK_POS.z)
-      b.rotation.y = 0.06 * Math.sin(i * 2.3)
-      b.castShadow = true
-      b.receiveShadow = true
-      this.scene.add(b)
-    }
-
-    // Outbox tray
-    const trayMat = new THREE.MeshStandardMaterial({ color: 0xff8a65, roughness: 0.5 })
-    const tray = new THREE.Group()
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.004, 0.16), trayMat)
-    tray.add(floor)
-    for (const [x, z, w, d] of [[0, -0.08, 0.2, 0.006], [0, 0.08, 0.2, 0.006], [-0.1, 0, 0.006, 0.16], [0.1, 0, 0.006, 0.16]]) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 0.03, d), trayMat)
-      wall.position.set(x, 0.015, z)
-      wall.castShadow = true
-      tray.add(wall)
-    }
-    tray.position.copy(OUTBOX_POS).setY(DESK_TOP + 0.002)
-    tray.rotation.y = -0.12
-    this.scene.add(tray)
-    this.outboxStack.position.copy(tray.position)
-    this.outboxStack.rotation.y = -0.12
-    this.scene.add(this.outboxStack)
-
     this.buildLamp()
-    this.buildSolderStation(0.18, -0.25)
-    this.addMug(-0.52, 0.2)
-
-    const note = new THREE.Mesh(
-      new THREE.BoxGeometry(0.07, 0.001, 0.07),
-      new THREE.MeshStandardMaterial({ color: 0xffe98a, roughness: 0.85 }),
-    )
-    note.position.set(-0.3, DESK_TOP + 0.001, 0.26)
-    note.rotation.y = 0.3
-    this.scene.add(note)
+    this.buildSolderStation(0.37, -0.27)
+    this.addMug(0.56, 0.2)
   }
 
   private buildLamp(): void {
@@ -401,47 +427,90 @@ export class WorkbenchScene {
 
   // ── State sync ───────────────────────────────────────────────
 
-  setUnlockedParts(parts: ComponentId[]): void {
-    const key = parts.join(',')
-    if (key === this.organizerKey) return
-    this.organizerKey = key
-    this.organizer?.removeFromParent()
-    this.organizer = createOrganizer(parts)
-    this.organizer.position.set(-0.42, DESK_TOP, -0.17)
-    this.organizer.rotation.y = 0.06
-    this.scene.add(this.organizer)
-    // The organiser's lids all lie flat on one tray, so they merge too.
-    this.prepareStatic(this.organizer, true)
+  /** Parts rack: one bin per licensed part, labelled with its stock. */
+  setBins(parts: ComponentId[], stock: (id: ComponentId) => number, due: (id: ComponentId) => number, held: ComponentId | null): void {
+    if (this.bins.setParts(parts)) {
+      this.useEnvOnMetal(this.bins.root)
+      this.updateFraming()
+    }
+    this.bins.setStock(stock, due, held)
     this.shadowsDirty = true
   }
 
-  setShippedCount(n: number): void {
-    const shown = Math.min(8, n)
-    if (shown === this.outboxCount) return
-    this.outboxCount = shown
-    this.shadowsDirty = true
-    this.outboxStack.clear()
-    const geo = cachedGeo('outbox-board', () => new THREE.BoxGeometry(0.15, BOARD_THICK * 2, 0.12))
-    const mat = cachedMat('outbox-board', () => new THREE.MeshStandardMaterial({ color: 0x1a8a55, roughness: 0.5 }))
-    for (let i = 0; i < shown; i++) {
-      const b = new THREE.Mesh(geo, mat)
-      b.position.y = 0.006 + i * 0.004
-      b.rotation.y = 0.08 * Math.sin(i * 1.7)
-      b.castShadow = true
-      this.outboxStack.add(b)
+  /** Stacks of blank boards, one per size on offer. */
+  setBlanks(sizes: Array<{ w: number; h: number; price: string }>, current: { w: number; h: number } | null): void {
+    const key = JSON.stringify(sizes)
+    if (key !== this.blankKey) {
+      this.blankKey = key
+      for (const g of this.blankStacks.values()) g.removeFromParent()
+      this.blankStacks.clear()
+      for (const s of sizes) {
+        const id = `${s.w}x${s.h}`
+        const spot = BLANK_SPOTS[id]
+        if (!spot) continue
+        const g = buildBlankStack(s.w, s.h, s.price)
+        g.position.set(spot[0], DESK_TOP, spot[1])
+        g.rotation.y = spot[2]
+        this.scene.add(g)
+        this.blankStacks.set(id, g)
+      }
+      this.shadowsDirty = true
     }
+    for (const [id, g] of this.blankStacks) {
+      // The size in use has one fewer on its stack.
+      const inUse = current && id === `${current.w}x${current.h}`
+      g.children[3].visible = !inUse
+    }
+  }
+
+  setShippedCount(n: number): void {
+    this.packing.setPile(n)
+  }
+
+  setBusinessName(name: string): void {
+    this.shop?.setName(name)
+    this.boardView.setBrand(name)
+  }
+
+  addPaper(p: Paper): void {
+    this.papers.add(p)
+    this.scene.add(p.root)
+  }
+
+  removePaper(p: Paper): void {
+    this.papers.delete(p)
+    if (this.inspected === p) this.inspected = null
+    p.dispose()
+  }
+
+  /** Lift a paper up to the camera to read it (null puts it down). */
+  inspect(p: Paper | null): void {
+    this.inspected = p
+  }
+
+  get inspecting(): Paper | null {
+    return this.inspected
   }
 
   syncBoard(board: BoardState, circuit: CircuitReport): void {
     this.boardView.sync(board, circuit)
     this.useEnvOnMetal(this.boardView.root)
     this.shadowsDirty = true
+    this.updateFraming()
+  }
+
+  /** Bench view frames the board, the parts rack and the note beside it. */
+  private updateFraming(): void {
     const { w, h } = this.boardView.footprint()
-    this.rig.setBenchTarget(
-      new THREE.Vector3(BOARD_REST.x, BOARD_REST.y + 0.004, BOARD_REST.z),
-      w / 2,
-      h / 2,
-    )
+    const ext = this.bins.extent
+    // Tight around the board and the front row of bins; the rest of the
+    // desk (notes, blanks, catalogue) sits at the edges of the view.
+    const x0 = Math.min(-0.165, BOARD_REST.x - w / 2 - 0.05)
+    const x1 = Math.max(0.235, BOARD_REST.x + w / 2 + 0.06)
+    const z0 = Math.min(BOARD_REST.z - h / 2, BINS_POS.z - 0.04)
+    const z1 = BOARD_REST.z + Math.max(h / 2, 0.075)
+    void ext
+    this.rig.setBenchTarget(new THREE.Vector3((x0 + x1) / 2, DESK_TOP + 0.01, (z0 + z1) / 2), (x1 - x0) / 2, (z1 - z0) / 2)
   }
 
   syncLine(levels: LineLevels, prod: ProductionState, status: string): void {
@@ -464,13 +533,58 @@ export class WorkbenchScene {
   }
 
   isBenchReady(): boolean {
-    return this.rig.mode === 'bench' && this.anim.kind === 'idle'
+    return this.rig.mode === 'bench' && !this.carrying
   }
 
-  /** Slide the finished board into the outbox, then bring in a fresh blank. */
-  playShip(midpoint: () => void): void {
-    if (this.anim.kind === 'ship' && this.anim.midpoint) this.anim.midpoint()
-    this.anim = { kind: 'ship', t: 0, midpoint }
+  // ── Carrying & packing ───────────────────────────────────────
+
+  /** Pick the board up off the mat (it follows the camera) or set it back. */
+  carryBoard(on: boolean): void {
+    if (on === this.carrying) return
+    this.carrying = on
+    this.setBoardShadows(!on)
+    if (on) {
+      this.camera.add(this.boardRoot)
+      this.boardRoot.position.set(0.11, -0.12, -0.3)
+      this.boardRoot.rotation.set(0.95, -0.25, 0.08)
+    } else {
+      this.restoreBoard()
+    }
+    this.shadowsDirty = true
+  }
+
+  private restoreBoard(): void {
+    this.scene.add(this.boardRoot)
+    this.boardRoot.position.copy(BOARD_REST)
+    this.boardRoot.rotation.set(0, 0, 0)
+    this.boardRoot.visible = true
+    this.boardRoot.traverse((o) => (o.visible = o.visible || o === this.boardRoot))
+  }
+
+  private setBoardShadows(on: boolean): void {
+    this.boardRoot.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        if (o.userData.castBase === undefined) o.userData.castBase = o.castShadow
+        o.castShadow = on && o.userData.castBase
+      }
+    })
+  }
+
+  /** Drop the carried board into the box; `done` fires as the parcel is stowed. */
+  packBoard(info: { from: string; to: string; title: string }, done: () => void): void {
+    if (!this.carrying || this.packing.busy) return
+    this.packing.pack(this.boardRoot, info, () => {
+      this.carrying = false
+      this.restoreBoard()
+      this.setBoardShadows(true)
+      // The fresh blank drops onto the mat.
+      this.boardDrop = 1
+      done()
+    })
+  }
+
+  get isCarrying(): boolean {
+    return this.carrying
   }
 
   // ── Picking ──────────────────────────────────────────────────
@@ -490,9 +604,70 @@ export class WorkbenchScene {
 
   /** Screen position of a pad (used by automated tests). */
   cellToScreen(cell: GridPos): { x: number; y: number } {
-    const v = this.boardView.cellToWorld(cell).project(this.camera)
+    return this.worldToScreen(this.boardView.cellToWorld(cell))
+  }
+
+  worldToScreen(p: THREE.Vector3): { x: number; y: number; behind: boolean } {
+    const v = p.clone().project(this.camera)
     const rect = this.renderer.domElement.getBoundingClientRect()
-    return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height }
+    return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height, behind: v.z > 1 }
+  }
+
+  private pickables(): THREE.Object3D[] {
+    const list: THREE.Object3D[] = [...this.bins.pickables(), this.packing.hit]
+    if (!this.carrying) list.push(this.boardView.hitTarget)
+    for (const p of this.papers) {
+      list.push(p.mesh)
+      if (p.root.children[1]) list.push(p.root.children[1])
+    }
+    for (const g of this.blankStacks.values()) list.push(g.userData.hit)
+    if (this.knife.visible) list.push(this.knife.userData.hit)
+    list.push(...this.workTargets)
+    return list
+  }
+
+  /** The nearest interactive thing under a screen point. */
+  interactAt(clientX: number, clientY: number, maxDist = Infinity): InteractHit | null {
+    this.setRay(clientX, clientY)
+    for (const hit of this.raycaster.intersectObjects(this.pickables(), false)) {
+      if (hit.distance > maxDist) return null
+      const o = hit.object
+      const ud = o.userData
+      let it: Interact | null = null
+      if (ud.bin) it = { kind: 'bin', part: ud.bin }
+      else if (ud.paper) {
+        const paper = ud.paper as Paper
+        if (paper === this.inspected) continue
+        it = { kind: 'paper', paper, spot: o === paper.mesh ? paper.hotspotAt(hit.uv) : null }
+      } else if (ud.blank) it = { kind: 'blank', w: ud.blank.w, h: ud.blank.h }
+      else if (ud.knife) it = { kind: 'knife' }
+      else if (ud.pack) it = { kind: 'pack' }
+      else if (o === this.boardView.hitTarget) it = { kind: 'board', cell: this.boardView.pickCell(this.raycaster) }
+      else if (this.workTargets.includes(o)) it = { kind: 'desk' }
+      if (it) return { it, point: hit.point, distance: hit.distance }
+    }
+    return null
+  }
+
+  /** Hotspot on the paper being read, or 'miss' when the pointer is off it. */
+  readingAt(clientX: number, clientY: number): string | null | 'miss' {
+    const p = this.inspected
+    if (!p) return 'miss'
+    this.setRay(clientX, clientY)
+    const hit = this.raycaster.intersectObject(p.mesh, false)[0]
+    if (!hit) return 'miss'
+    return p.hotspotAt(hit.uv)
+  }
+
+  /** Where a ray meets the desk top (for dragging notes, floating parts). */
+  deskPoint(clientX: number, clientY: number, lift = 0): THREE.Vector3 | null {
+    this.setRay(clientX, clientY)
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(DESK_TOP + lift))
+    const out = new THREE.Vector3()
+    if (!this.raycaster.ray.intersectPlane(plane, out)) return null
+    out.x = THREE.MathUtils.clamp(out.x, -DESK_WIDTH / 2 + 0.04, DESK_WIDTH / 2 - 0.04)
+    out.z = THREE.MathUtils.clamp(out.z, -DESK_DEPTH / 2 + 0.04, DESK_DEPTH / 2 - 0.04)
+    return out
   }
 
   hitWorkArea(clientX: number, clientY: number): boolean {
@@ -502,17 +677,58 @@ export class WorkbenchScene {
     return !!hit && hit.distance < 2.2
   }
 
+  /** What the walk-mode crosshair is on: the desk, the packing box or the clipboard. */
+  crosshairTarget(): 'desk' | 'pack' | 'clipboard' | null {
+    const rect = this.renderer.domElement.getBoundingClientRect()
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    const h = this.interactAt(x, y, 2.4)
+    if (!h) return null
+    if (h.it.kind === 'pack') return 'pack'
+    if (h.it.kind === 'paper' && h.it.paper === this.clipboard) return 'clipboard'
+    if (h.it.kind === 'paper' || h.it.kind === 'desk' || h.it.kind === 'board' || h.it.kind === 'bin' || h.it.kind === 'blank' || h.it.kind === 'knife') return 'desk'
+    return null
+  }
+
+  setKnifeInHand(on: boolean): void {
+    this.knife.visible = !on
+    this.shadowsDirty = true
+  }
+
+  setBinHover(id: ComponentId | null): void {
+    this.bins.setHover(id)
+  }
+
+  /** A part held in the hand floats over the desk under the pointer. */
+  setHeld(type: ComponentId | null, rotation = 0): void {
+    if (this.held?.type !== type) {
+      this.held?.mesh.removeFromParent()
+      this.held = null
+      if (type) {
+        const mesh = createPartMesh(type)
+        mesh.traverse((o) => (o.castShadow = false))
+        this.scene.add(mesh)
+        this.held = { type, mesh }
+        this.heldTarget = null
+      }
+    }
+    if (this.held) this.held.mesh.rotation.y = (-rotation * Math.PI) / 2
+  }
+
+  moveHeld(point: THREE.Vector3 | null): void {
+    if (!this.held) return
+    this.held.mesh.visible = !!point
+    if (!point) return
+    if (!this.heldTarget) this.held.mesh.position.copy(point)
+    this.heldTarget = point.clone()
+  }
+
   /** 2 = sharp, 1 = native pixels, 0 = reduced resolution. Locks the level. */
   setQuality(q: Quality): void {
     this.quality.set(q)
     this.resize()
   }
 
-  /** Is the screen centre (crosshair) over the desk? */
-  crosshairOnDesk(): boolean {
-    const rect = this.renderer.domElement.getBoundingClientRect()
-    return this.hitWorkArea(rect.left + rect.width / 2, rect.top + rect.height / 2)
-  }
 
   setGhost(type: ComponentId | null, cell: GridPos | null, rotation: number, valid: boolean): void {
     this.boardView.setGhost(type, cell, rotation, valid)
@@ -538,12 +754,15 @@ export class WorkbenchScene {
     this.rig.update(dt)
     this.boardView.update(dt)
     this.line.update(dt)
-    this.updateBoardAnim(dt)
+    this.packing.update(dt)
+    this.updatePapers(dt)
+    this.updateHeld(dt)
+    this.updateBoardDrop(dt)
     if (this.quality.sample(dt)) this.resize()
-    // Moving casters (the shipping board, the assembly line) refresh the
+    // Moving casters (the packing box, the assembly line) refresh the
     // shadows a few times a second; otherwise they're drawn once and kept.
     this.shadowClock += dt
-    const moving = this.anim.kind === 'ship' || this.line.animating
+    const moving = this.packing.animating || this.boardDrop > 0 || this.line.animating
     if (this.shadowsDirty || (moving && this.shadowClock > 0.12)) {
       this.renderer.shadowMap.needsUpdate = true
       this.shadowsDirty = false
@@ -568,33 +787,48 @@ export class WorkbenchScene {
     this.street.visible = this.windowBoxes.some((b) => this.frustum.intersectsBox(b))
   }
 
-  private updateBoardAnim(dt: number): void {
-    if (this.anim.kind !== 'ship') return
-    const a = this.anim
-    a.t += dt / 1.3
-    if (a.t < 0.5) {
-      // Lift and slide into the outbox.
-      const t = a.t / 0.5
-      const e = t * t * (3 - 2 * t)
-      this.boardRoot.position.lerpVectors(BOARD_REST, OUTBOX_POS.clone().setY(DESK_TOP + 0.03), e)
-      this.boardRoot.position.y += Math.sin(e * Math.PI) * 0.06
-      this.boardRoot.rotation.y = -0.12 * e
-    } else {
-      if (a.midpoint) {
-        a.midpoint()
-        a.midpoint = null
+  /** Papers ease towards their resting pose, or up to the camera when read. */
+  private updatePapers(dt: number): void {
+    const k = 1 - Math.exp(-14 * dt)
+    const pos = new THREE.Vector3()
+    const quat = new THREE.Quaternion()
+    for (const p of this.papers) {
+      const reading = p === this.inspected
+      p.lift += ((reading ? 1 : 0) - p.lift) * k
+      if (reading) {
+        this.readingPose(p, pos, quat)
+      } else {
+        pos.copy(p.home.pos)
+        quat.copy(p.home.quat)
       }
-      // Fresh blank slides in from the stack.
-      const t = Math.min(1, (a.t - 0.5) / 0.5)
-      const e = 1 - Math.pow(1 - t, 3)
-      this.boardRoot.position.lerpVectors(STACK_POS.clone().setY(DESK_TOP + 0.02), BOARD_REST, e)
-      this.boardRoot.position.y += Math.sin(e * Math.PI) * 0.04
-      this.boardRoot.rotation.y = 0.1 * (1 - e)
-      if (t >= 1) {
-        this.boardRoot.position.copy(BOARD_REST)
-        this.boardRoot.rotation.y = 0
-        this.anim = { kind: 'idle' }
-      }
+      p.root.position.lerp(pos, reading ? Math.min(1, k * 1.2) : k)
+      p.root.quaternion.slerp(quat, k)
+      p.setReading(p.lift > 0.15 && reading)
     }
+  }
+
+  private readingPose(p: Paper, pos: THREE.Vector3, quat: THREE.Quaternion): void {
+    const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+    const d = Math.max(p.heightM / (2 * tan * 0.84), p.widthM / (2 * tan * this.camera.aspect * 0.8))
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion)
+    pos.copy(this.camera.position).addScaledVector(fwd, d)
+    quat.copy(this.camera.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2))
+  }
+
+  private updateHeld(dt: number): void {
+    if (!this.held || !this.heldTarget) return
+    const k = 1 - Math.exp(-24 * dt)
+    this.held.mesh.position.lerp(this.heldTarget, k)
+    this.held.mesh.position.y = this.heldTarget.y + Math.sin(this.clock * 4) * 0.002
+  }
+
+  /** A fresh blank lands on the mat after a board ships. */
+  private updateBoardDrop(dt: number): void {
+    if (this.boardDrop <= 0 || this.carrying) return
+    this.boardDrop = Math.max(0, this.boardDrop - dt / 0.5)
+    const e = this.boardDrop * this.boardDrop
+    this.boardRoot.position.copy(BOARD_REST)
+    this.boardRoot.position.y += e * 0.12
+    this.boardRoot.rotation.y = e * 0.3
   }
 }
