@@ -49,7 +49,7 @@ export class FpsControls {
     this.object = this.yawObject
 
     // Start looking down at the desk from a standing overview
-    this.pitchObject.rotation.x = -0.55
+    this.pitchObject.rotation.x = -0.62
     this.yawObject.rotation.y = 0
 
     camera.position.set(0, 0, 0)
@@ -75,9 +75,9 @@ export class FpsControls {
   }
 
   resetView(): void {
-    this.yawObject.position.set(0.2, this.eyeHeight, 3.35)
+    this.yawObject.position.set(0.15, this.eyeHeight, 3.55)
     this.yawObject.rotation.y = 0
-    this.pitchObject.rotation.x = -0.55
+    this.pitchObject.rotation.x = -0.62
     this.velocity.set(0, 0, 0)
   }
 

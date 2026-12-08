@@ -16,10 +16,11 @@ import {
 import { createOrganizer } from './Organizer.ts'
 import { FpsControls } from './FpsControls.ts'
 
-export const CELL = 0.62
+/** Cell pitch in meters — sized so an 8×6 board fits the desk mat. */
+export const CELL = 0.2
 /** Desk surface Y in room space */
 const DESK_TOP = 0.78
-const BOARD_THICK = 0.08
+const BOARD_THICK = 0.035
 
 export interface ScenePick {
   kind: 'pad'
@@ -76,8 +77,8 @@ export class WorkbenchScene {
     this.fps = new FpsControls(
       this.camera,
       this.renderer.domElement,
-      new THREE.Vector3(0.2, 1.55, 3.35),
-      { minX: -3.2, maxX: 3.2, minZ: 1.2, maxZ: 5.8 },
+      new THREE.Vector3(0.15, 1.62, 3.55),
+      { minX: -3.2, maxX: 3.2, minZ: 1.4, maxZ: 5.8 },
     )
     this.scene.add(this.fps.object)
 
@@ -358,8 +359,8 @@ export class WorkbenchScene {
     rim.position.set(0, 0.01, 0)
     this.boardRoot.add(rim)
 
-    const padGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.03, 18)
-    const holeGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.04, 10)
+    const padGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.012, 16)
+    const holeGeo = new THREE.CylinderGeometry(0.01, 0.01, 0.016, 8)
 
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
@@ -372,7 +373,7 @@ export class WorkbenchScene {
           }),
         )
         const wp = this.cellToLocal({ x, y })
-        pad.position.set(wp.x, BOARD_THICK + 0.012, wp.z)
+        pad.position.set(wp.x, BOARD_THICK + 0.005, wp.z)
         pad.userData = { kind: 'pad', cell: { x, y } }
         pad.castShadow = true
         this.boardRoot.add(pad)
@@ -381,7 +382,7 @@ export class WorkbenchScene {
           holeGeo,
           new THREE.MeshStandardMaterial({ color: 0x1a1f24, roughness: 1 }),
         )
-        hole.position.set(wp.x, BOARD_THICK + 0.015, wp.z)
+        hole.position.set(wp.x, BOARD_THICK + 0.006, wp.z)
         this.boardRoot.add(hole)
         this.padMeshes.set(cellKey({ x, y }), pad)
       }
@@ -440,12 +441,12 @@ export class WorkbenchScene {
       const b = this.cellToLocal(t.b)
       const mid = new THREE.Vector3(
         (a.x + b.x) / 2,
-        BOARD_THICK + 0.028,
+        BOARD_THICK + 0.01,
         (a.z + b.z) / 2,
       )
       const len = Math.hypot(a.x - b.x, a.z - b.z)
       const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.12, 0.02, len + 0.04),
+        new THREE.BoxGeometry(0.04, 0.008, len + 0.015),
         new THREE.MeshStandardMaterial({
           color: 0xd4923a,
           metalness: 0.92,
