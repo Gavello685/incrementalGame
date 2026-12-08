@@ -30,6 +30,7 @@ export interface HudCallbacks {
   onToggleAutomation: () => void
   onSave: () => void
   onResetSave: () => void
+  onPullBoard: () => void
 }
 
 export class Hud {
@@ -66,7 +67,7 @@ export class Hud {
           <p class="eyebrow">tiny electronics atelier</p>
           <h1>Blinky <em>Bench</em></h1>
         </div>
-        <div class="status-whisper" id="status-line">Pick a part, then tap a copper pad</div>
+        <div class="status-whisper" id="status-line">WASD move · hold RMB look · V freelook · H reset view · pull a test board</div>
         <div class="meters">
           <div class="meter"><span>Credits</span><strong id="stat-credits">0</strong></div>
           <div class="meter"><span>Renown</span><strong id="stat-rep">0</strong></div>
@@ -108,6 +109,7 @@ export class Hud {
           </div>
           <div class="part-tray" id="inventory"></div>
           <div class="actions">
+            <button type="button" class="ghost-btn" id="btn-pull">Pull test board</button>
             <button type="button" class="ghost-btn" id="btn-clear">Clear board</button>
             <button type="button" class="primary-btn" id="btn-ship">Ship it!</button>
           </div>
@@ -132,6 +134,7 @@ export class Hud {
 
     this.qs('#btn-ship').addEventListener('click', () => this.cb.onShip())
     this.qs('#btn-clear').addEventListener('click', () => this.cb.onClear())
+    this.qs('#btn-pull').addEventListener('click', () => this.cb.onPullBoard())
     this.qs('#btn-save').addEventListener('click', () => this.cb.onSave())
     this.qs('#btn-reset').addEventListener('click', () => this.cb.onResetSave())
     this.qs('#btn-auto-toggle').addEventListener('click', () =>
@@ -307,6 +310,12 @@ export class Hud {
 
   setStatus(text: string): void {
     this.statusEl.textContent = text
+  }
+
+  setBoardPresent(present: boolean): void {
+    const pull = this.qs('#btn-pull') as HTMLButtonElement
+    pull.textContent = present ? 'Board on mat' : 'Pull test board'
+    pull.disabled = present
   }
 
   toast(message: string, warn = false): void {

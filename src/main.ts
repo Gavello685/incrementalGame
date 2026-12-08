@@ -64,10 +64,10 @@ const hud = new Hud(app, {
     scene.highlightPad(null)
     hud.setStatus(
       m === 'place'
-        ? 'Place mode — tap a copper pad'
+        ? 'Place mode — tap a copper pad · H reset view'
         : m === 'trace'
-          ? 'Trace mode — connect neighboring pads'
-          : 'Erase mode — snip a trace between two pads',
+          ? 'Trace mode — connect neighboring pads · H reset view'
+          : 'Erase mode — snip a trace · H reset view',
     )
   },
   onShip: () => shipBoard(),
@@ -98,10 +98,27 @@ const hud = new Hud(app, {
     hardReset()
     hud.toast('Progress reset', true)
   },
+  onPullBoard: () => {
+    pullBoard()
+  },
 })
 
 const scene = new WorkbenchScene(hud.getThreeHost())
 scene.initBoardGrid(board.width, board.height)
+scene.setUnlockedParts(progress.unlockedParts)
+
+function pullBoard(): void {
+  scene.pullTestBoard()
+  hud.setBoardPresent(true)
+  hud.setStatus('Test board on the mat — place parts on the pads')
+  hud.toast('Pulled a blank test board')
+}
+
+function ensureBoardForInteract(): boolean {
+  if (scene.isBoardPresent()) return true
+  pullBoard()
+  return true
+}
 
 function ensureOrders(): void {
   while (orders.length < progress.orderSlots) {
@@ -141,6 +158,7 @@ function refreshUi(): void {
   hud.renderOrders(orders, order?.instanceId ?? null, validation, synergies)
   hud.renderShop(progress)
   hud.renderFab(automation, progress)
+  hud.setBoardPresent(scene.isBoardPresent())
   scene.syncFab(automation.stage, automation.progress, progress.automationOwned)
 }
 
@@ -149,6 +167,7 @@ function buyItem(item: ShopItem): void {
   hud.toast(result.message, !result.ok)
   if (result.ok) {
     ensureOrders()
+    scene.setUnlockedParts(progress.unlockedParts)
     if (item.kind === 'automation') {
       scene.setFabVisible(true)
     }
@@ -181,7 +200,8 @@ function shipBoard(): void {
       : ''
   hud.toast(`Shipped +${payout.credits}¢${synergyText}`)
   scene.playShipPulse()
-  hud.setStatus('Board shipped — grab the next order')
+  hud.setStatus('Board shipped — pull another test board when ready')
+  hud.setBoardPresent(false)
 
   orders = orders.filter((o) => o.instanceId !== order.instanceId)
   activeOrderId = null
@@ -202,9 +222,12 @@ function hardReset(): void {
   automation = createAutomationState()
   scene.initBoardGrid(board.width, board.height)
   scene.setFabVisible(false)
+  scene.setUnlockedParts(progress.unlockedParts)
+  scene.stowTestBoard()
   ensureOrders()
   hud.setSelectedPart(selectedPart)
   hud.setMode(mode)
+  hud.setBoardPresent(false)
   refreshBoardView()
 }
 
@@ -235,6 +258,10 @@ function tryLoad(): void {
   automation = restored.automation
   scene.initBoardGrid(board.width, board.height)
   scene.setFabVisible(progress.automationOwned)
+  scene.setUnlockedParts(progress.unlockedParts)
+  if (board.components.length > 0 || board.traces.length > 0) {
+    scene.pullTestBoard()
+  }
   ensureOrders()
   hud.setSelectedPart(selectedPart)
   refreshBoardView()
@@ -244,8 +271,14 @@ function tryLoad(): void {
 const host = hud.getThreeHost()
 
 host.addEventListener('pointerdown', (ev) => {
+  // Left click only for board interaction (RMB is look)
+  if (ev.button !== 0) return
   const pick = scene.pick(ev.clientX, ev.clientY)
-  if (!pick) return
+  if (!pick) {
+    // Clicking empty mat area can pull a board
+    return
+  }
+  ensureBoardForInteract()
 
   if (mode === 'place') {
     if (!selectedPart) {
@@ -337,7 +370,6 @@ function frame(now: number): void {
 
 requestAnimationFrame(frame)
 
-// Expose a tiny debug hook for automated checks in preview
 declare global {
   interface Window {
     __pcb?: {
@@ -347,9 +379,11 @@ declare global {
         orders: number
         parts: number
         traces: number
+        boardPresent: boolean
       }
       ship: () => void
       placeDemo: () => void
+      pullBoard: () => void
     }
   }
 }
@@ -361,9 +395,11 @@ window.__pcb = {
     orders: orders.length,
     parts: board.components.length,
     traces: board.traces.length,
+    boardPresent: scene.isBoardPresent(),
   }),
   ship: () => shipBoard(),
   placeDemo: () => {
+    pullBoard()
     clearBoard(board)
     placeComponent(board, 'battery', { x: 1, y: 1 })
     placeComponent(board, 'resistor', { x: 3, y: 1 })
@@ -375,7 +411,6 @@ window.__pcb = {
     addTrace(board, { x: 3, y: 0 }, { x: 2, y: 0 })
     addTrace(board, { x: 2, y: 0 }, { x: 1, y: 0 })
     addTrace(board, { x: 1, y: 0 }, { x: 1, y: 1 })
-    // Prefer an order this board satisfies
     const match =
       orders.find((o) => o.templateId === 'nightlight') ??
       orders.find((o) => validateOrder(board, o).ok) ??
@@ -383,4 +418,5 @@ window.__pcb = {
     if (match) activeOrderId = match.instanceId
     refreshBoardView()
   },
+  pullBoard: () => pullBoard(),
 }
