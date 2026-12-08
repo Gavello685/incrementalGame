@@ -9,9 +9,9 @@ export interface FpsBounds {
 
 /**
  * Desktop-friendly FPS controls for a workshop room.
- * - Hold right mouse (or toggle look with V / pointer lock) to look
- * - WASD to walk, Shift to sprint
- * - Eye height is standing; designed so you can later walk away from the desk
+ * - Hold right mouse (or V for pointer lock) to look
+ * - WASD to walk, Shift to sprint, H to reset
+ * - Optional lean-in focus pose when a test board is on the mat
  */
 export class FpsControls {
   readonly object: THREE.Object3D
@@ -26,11 +26,19 @@ export class FpsControls {
   private bounds: FpsBounds
   private eyeHeight = 1.55
   private velocity = new THREE.Vector3()
-  private readonly speed = 3.2
-  private readonly sprintMul = 1.7
+  private readonly speed = 1.4
+  private readonly sprintMul = 1.8
   private readonly sensitivity = 0.0022
-
   private dom: HTMLElement
+
+  private homePos = new THREE.Vector3()
+  private homeYaw = 0
+  private homePitch = -0.72
+  private focusPos = new THREE.Vector3()
+  private focusYaw = 0
+  private focusPitch = -1.15
+  private preferFocus = false
+  private userMoved = false
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -42,15 +50,17 @@ export class FpsControls {
     this.dom = dom
     this.bounds = bounds
 
+    this.homePos.copy(start)
+    this.focusPos.copy(start)
+
     this.yawObject.position.copy(start)
     this.yawObject.position.y = this.eyeHeight
     this.pitchObject.add(camera)
     this.yawObject.add(this.pitchObject)
     this.object = this.yawObject
 
-    // Start looking down at the desk from a standing overview
-    this.pitchObject.rotation.x = -0.62
-    this.yawObject.rotation.y = 0
+    this.pitchObject.rotation.x = this.homePitch
+    this.yawObject.rotation.y = this.homeYaw
 
     camera.position.set(0, 0, 0)
     camera.rotation.set(0, 0, 0)
@@ -64,6 +74,24 @@ export class FpsControls {
     document.addEventListener('pointerlockchange', this.onLockChange)
   }
 
+  setHomePose(pos: THREE.Vector3, yaw: number, pitch: number): void {
+    this.homePos.copy(pos)
+    this.homeYaw = yaw
+    this.homePitch = pitch
+    this.resetView()
+  }
+
+  setFocusPose(pos: THREE.Vector3, yaw: number, pitch: number): void {
+    this.focusPos.copy(pos)
+    this.focusYaw = yaw
+    this.focusPitch = pitch
+  }
+
+  useFocusPose(on: boolean): void {
+    this.preferFocus = on
+    this.userMoved = false
+  }
+
   private onKeyDown = (e: KeyboardEvent): void => {
     if (!this.enabled) return
     this.keys.add(e.code)
@@ -75,10 +103,16 @@ export class FpsControls {
   }
 
   resetView(): void {
-    this.yawObject.position.set(0.15, this.eyeHeight, 3.55)
-    this.yawObject.rotation.y = 0
-    this.pitchObject.rotation.x = -0.62
+    const pos = this.preferFocus ? this.focusPos : this.homePos
+    const yaw = this.preferFocus ? this.focusYaw : this.homeYaw
+    const pitch = this.preferFocus ? this.focusPitch : this.homePitch
+    this.yawObject.position.copy(pos)
+    this.yawObject.position.y = pos.y
+    this.eyeHeight = pos.y
+    this.yawObject.rotation.y = yaw
+    this.pitchObject.rotation.x = pitch
     this.velocity.set(0, 0, 0)
+    this.userMoved = false
   }
 
   private onKeyUp = (e: KeyboardEvent): void => {
@@ -112,11 +146,12 @@ export class FpsControls {
     const dy = e.movementY || 0
     this.yawObject.rotation.y -= dx * this.sensitivity
     this.pitchObject.rotation.x -= dy * this.sensitivity
-    const lim = Math.PI / 2 - 0.05
+    const lim = Math.PI / 2 - 0.02
     this.pitchObject.rotation.x = Math.max(
       -lim,
       Math.min(lim, this.pitchObject.rotation.x),
     )
+    this.userMoved = true
   }
 
   private onLockChange = (): void => {
@@ -143,6 +178,27 @@ export class FpsControls {
   update(dt: number): void {
     if (!this.enabled) return
 
+    // Soft auto lean-in when a board is pulled and the player hasn't walked away
+    if (this.preferFocus && !this.userMoved) {
+      this.yawObject.position.lerp(this.focusPos, 1 - Math.exp(-3 * dt))
+      this.eyeHeight = this.yawObject.position.y
+      this.yawObject.rotation.y = THREE.MathUtils.damp(
+        this.yawObject.rotation.y,
+        this.focusYaw,
+        4,
+        dt,
+      )
+      this.pitchObject.rotation.x = THREE.MathUtils.damp(
+        this.pitchObject.rotation.x,
+        this.focusPitch,
+        4,
+        dt,
+      )
+    } else if (!this.preferFocus && !this.userMoved) {
+      this.yawObject.position.lerp(this.homePos, 1 - Math.exp(-3 * dt))
+      this.eyeHeight = this.yawObject.position.y
+    }
+
     const forward = new THREE.Vector3()
     const right = new THREE.Vector3()
     this.yawObject.getWorldDirection(forward)
@@ -155,6 +211,8 @@ export class FpsControls {
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) wish.sub(forward)
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) wish.add(right)
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) wish.sub(right)
+
+    if (wish.lengthSq() > 0) this.userMoved = true
 
     const sprint =
       this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')
@@ -170,6 +228,7 @@ export class FpsControls {
 
     this.yawObject.position.x += this.velocity.x * dt
     this.yawObject.position.z += this.velocity.z * dt
+    // Keep current eye height (lean-in uses a lower head position)
     this.yawObject.position.y = this.eyeHeight
 
     this.yawObject.position.x = THREE.MathUtils.clamp(

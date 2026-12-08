@@ -17,61 +17,46 @@ const BIN_ORDER: ComponentId[] = [
 
 function labelTexture(text: string): THREE.CanvasTexture {
   const c = document.createElement('canvas')
-  c.width = 256
-  c.height = 64
+  c.width = 128
+  c.height = 48
   const ctx = c.getContext('2d')!
   ctx.fillStyle = '#fff8ee'
-  ctx.fillRect(0, 0, 256, 64)
+  ctx.fillRect(0, 0, 128, 48)
   ctx.fillStyle = '#243447'
-  ctx.font = 'bold 28px Nunito, sans-serif'
-  ctx.fillText(text, 16, 42)
+  ctx.font = 'bold 22px Nunito, sans-serif'
+  ctx.fillText(text, 10, 32)
   const tex = new THREE.CanvasTexture(c)
   tex.colorSpace = THREE.SRGBColorSpace
   return tex
 }
 
-/**
- * Clear plastic-ish component organizer sitting on the desk.
- * Bins show loose parts so the table reads as a real workbench.
- */
+/** ~28×16cm parts organizer for the desk. */
 export function createOrganizer(unlocked: ComponentId[]): THREE.Group {
   const root = new THREE.Group()
   root.name = 'organizer'
 
   const tray = new THREE.Mesh(
-    new THREE.BoxGeometry(2.55, 0.12, 1.15),
+    new THREE.BoxGeometry(0.28, 0.018, 0.16),
     new THREE.MeshPhysicalMaterial({
       color: 0xdfe7ef,
-      roughness: 0.25,
+      roughness: 0.3,
       metalness: 0.05,
-      transmission: 0.15,
-      thickness: 0.2,
       transparent: true,
       opacity: 0.92,
+      transmission: 0.12,
     }),
   )
-  tray.position.y = 0.06
+  tray.position.y = 0.009
   tray.castShadow = true
   tray.receiveShadow = true
   root.add(tray)
 
-  const rim = new THREE.Mesh(
-    new THREE.BoxGeometry(2.6, 0.04, 1.2),
-    new THREE.MeshStandardMaterial({
-      color: 0xb7c2ce,
-      roughness: 0.4,
-      metalness: 0.1,
-    }),
-  )
-  rim.position.y = 0.13
-  root.add(rim)
-
   const cols = 4
-  const binW = 0.55
-  const binD = 0.45
-  const gap = 0.08
+  const binW = 0.06
+  const binD = 0.06
+  const gap = 0.008
   const startX = -((cols - 1) * (binW + gap)) / 2
-  const rowZ = [0.22, -0.22]
+  const rowZ = [0.032, -0.032]
 
   BIN_ORDER.forEach((id, i) => {
     const col = i % cols
@@ -81,41 +66,37 @@ export function createOrganizer(unlocked: ComponentId[]): THREE.Group {
     const z = rowZ[row]
 
     const well = new THREE.Mesh(
-      new THREE.BoxGeometry(binW, 0.16, binD),
+      new THREE.BoxGeometry(binW, 0.022, binD),
       new THREE.MeshStandardMaterial({
         color: unlocked.includes(id) ? 0xf4f7fb : 0xd5dbe3,
         roughness: 0.55,
-        metalness: 0.05,
       }),
     )
-    well.position.set(x, 0.14, z)
+    well.position.set(x, 0.02, z)
     well.castShadow = true
-    well.receiveShadow = true
     root.add(well)
 
     const label = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.48, 0.12),
+      new THREE.PlaneGeometry(0.05, 0.016),
       new THREE.MeshStandardMaterial({
         map: labelTexture(COMPONENT_CATALOG[id].short),
         roughness: 0.7,
       }),
     )
-    label.position.set(x, 0.23, z + binD / 2 - 0.02)
-    label.rotation.x = -0.35
+    label.position.set(x, 0.032, z + binD / 2 - 0.004)
+    label.rotation.x = -0.4
     root.add(label)
 
     if (!unlocked.includes(id)) {
-      // Empty locked bin — faint lid
       const lid = new THREE.Mesh(
-        new THREE.BoxGeometry(binW * 0.92, 0.02, binD * 0.92),
+        new THREE.BoxGeometry(binW * 0.92, 0.003, binD * 0.92),
         new THREE.MeshStandardMaterial({
           color: 0x9aa7b5,
           transparent: true,
-          opacity: 0.45,
-          roughness: 0.4,
+          opacity: 0.5,
         }),
       )
-      lid.position.set(x, 0.23, z)
+      lid.position.set(x, 0.032, z)
       root.add(lid)
       return
     }
@@ -123,11 +104,13 @@ export function createOrganizer(unlocked: ComponentId[]): THREE.Group {
     const count = id === 'resistor' || id === 'led' ? 3 : 2
     for (let n = 0; n < count; n++) {
       const part = createBinPartMesh(id)
-      const ox = (n - (count - 1) / 2) * 0.12
-      const oz = (n % 2) * 0.08 - 0.04
-      part.position.set(x + ox, 0.2, z + oz)
-      part.rotation.y = n * 0.4 + i * 0.2
-      part.rotation.x = 0.15
+      part.position.set(
+        x + (n - (count - 1) / 2) * 0.014,
+        0.028,
+        z + (n % 2) * 0.01 - 0.005,
+      )
+      part.rotation.y = n * 0.5 + i * 0.15
+      part.rotation.z = 0.2
       root.add(part)
     }
   })
