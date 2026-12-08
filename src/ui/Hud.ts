@@ -3,8 +3,8 @@ import { formatMoney, type GameProgress } from '../game/Economy.ts'
 export type ScreenMode = 'walk' | 'bench'
 
 export interface HudCallbacks {
-  onSave: () => void
-  onReset: () => void
+  /** The ☰ button: open the pause menu. */
+  onMenu: () => void
 }
 
 /**
@@ -33,38 +33,22 @@ export class Hud {
             <div class="meter cash"><span>Till</span><strong id="stat-cash">$0.00</strong></div>
             <div class="meter"><span>Reputation</span><strong id="stat-rep">0</strong></div>
             <div class="meter"><span>Shipped</span><strong id="stat-shipped">0</strong></div>
-            <div class="menu-wrap">
-              <button type="button" class="pill-btn" id="btn-menu" aria-label="Menu">☰</button>
-              <div class="menu" id="menu" hidden>
-                <button type="button" id="btn-save">Save now</button>
-                <button type="button" class="danger" id="btn-reset">Start over…</button>
-                <small>The game saves itself every few seconds.</small>
-              </div>
-            </div>
+            <button type="button" class="pill-btn" id="btn-menu" aria-label="Menu (Esc)" title="Menu (Esc)">☰</button>
           </div>
         </header>
         <div class="hint-bar" id="hint-bar"></div>
         <div class="crosshair" id="crosshair"><i></i><span id="crosshair-label"></span></div>
       </div>
       <div class="toast-host" id="toast-host"></div>
+      <div class="fps" id="fps" hidden></div>
     `
-    for (const id of ['stat-cash', 'stat-rep', 'stat-shipped', 'status-line', 'toast-host', 'crosshair', 'crosshair-label', 'hint-bar', 'menu', 'brand-name', 'readouts']) {
+    for (const id of ['stat-cash', 'stat-rep', 'stat-shipped', 'status-line', 'toast-host', 'crosshair', 'crosshair-label', 'hint-bar', 'brand-name', 'readouts', 'fps']) {
       this.el[id] = this.qs(`#${id}`)
     }
     this.el.chrome = this.qs('.chrome')
     this.el.topbar = this.qs('.topbar')
 
-    this.qs('#btn-menu').addEventListener('click', () => {
-      this.el.menu.hidden = !this.el.menu.hidden
-    })
-    this.qs('#btn-save').addEventListener('click', () => {
-      cb.onSave()
-      this.el.menu.hidden = true
-    })
-    this.qs('#btn-reset').addEventListener('click', () => {
-      this.el.menu.hidden = true
-      if (confirm('Start over? All progress will be lost.')) cb.onReset()
-    })
+    this.qs('#btn-menu').addEventListener('click', () => cb.onMenu())
   }
 
   private qs(sel: string): HTMLElement {
@@ -130,7 +114,17 @@ export class Hud {
     if (this.changed('xhair', label)) this.el['crosshair-label'].textContent = label
   }
 
+  /** Frame-rate readout in the corner; null hides it. */
+  setFps(fps: number | null): void {
+    this.el.fps.hidden = fps === null
+    if (fps !== null && this.changed('fps', String(fps))) this.el.fps.textContent = `${fps} fps`
+  }
+
+  /** Fires for every toast (the shop makes a noise for warnings). */
+  onToast: ((tone: 'info' | 'warn' | 'good') => void) | null = null
+
   toast(message: string, tone: 'info' | 'warn' | 'good' = 'info'): void {
+    this.onToast?.(tone)
     const el = document.createElement('div')
     el.className = `toast ${tone}`
     el.textContent = message

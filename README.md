@@ -17,7 +17,39 @@ Open the printed local URL (default `http://localhost:5173`).
 ```bash
 npm run check   # logic tests: circuit sim, reference solutions, economy
 npm run build   # type-check + production build
+npm run itch    # build, then zip dist/ into release/blinky-bench-web.zip
 ```
+
+## Releasing on itch.io
+
+1. Fill in `src/config.ts`: `PATREON_URL` (the menu shows "Patreon page coming soon"
+   until it's set), optionally `ITCH_URL`, and bump `GAME_VERSION`.
+2. `npm run itch` builds with relative paths and writes `release/blinky-bench-web.zip`.
+3. On itch.io create a project with **Kind of project: HTML**, upload the zip and tick
+   **This file will be played in the browser**. A viewport of 1280×720 or larger
+   works well; turn on **Fullscreen button**. Leave "Mobile friendly" off, since the
+   game needs a mouse.
+
+The game opens on a title card: browsers only start audio after a click, and inside
+itch's iframe that click also gives the game focus. Saves and settings live in the
+player's browser (`localStorage`).
+
+## Menu and settings
+
+**Esc** (or **P**, or the ☰ button) pauses the game: the shop stops, parcels in the
+post wait, and the menu opens. It has tabs for:
+
+- **Game**: back to work, read the bench manual, save, start over (click twice).
+- **Sound**: master, effects, and shop & street ambience, plus muting when the tab
+  is hidden. Every sound is synthesised with Web Audio (`src/audio/Sound.ts`), so
+  there are no audio files.
+- **Graphics**: quality (Auto steps down on slow frames; Low, Medium, High and Ultra
+  are fixed render resolutions), shadows, anti-aliasing (after a reload), walking
+  field of view, and an FPS counter.
+- **Controls**: mouse sensitivity, invert vertical look, and a key reference.
+
+Settings are stored apart from the save, so starting over keeps them. Switching to
+another tab pauses the game too.
 
 ## How to play
 
@@ -99,9 +131,10 @@ Almost everything happens in the world rather than in menus.
 | Bench       | Middle-drag                 | Slide the view (from anywhere)            |
 | Bench       | Wheel                       | Zoom toward the cursor                    |
 | Bench       | Right-drag                  | Orbit                                     |
-| Bench       | **Esc**                     | Put down paper / part / knife, then stand |
+| Bench       | **Esc**                     | Put down paper / part / knife, then menu  |
 | Bench       | **E**                       | Stand up                                  |
 | Anywhere    | **H**                       | Recentre the camera                       |
+| Anywhere    | **Esc** / **P** / ☰         | Pause menu (Esc first frees a captured mouse, or puts down what you hold) |
 
 ## Code map
 
@@ -112,6 +145,8 @@ Almost everything happens in the world rather than in menus.
 - `src/scene/`: Three.js scene: camera rig, the shop room (`Shop.ts`), board view, part
   models, production line, procedural textures, desk papers (`Paper.ts`), part bins
   and blank stacks (`PartBins.ts`) and the packing table (`PackingStation.ts`).
-- `src/ui/`: the slim DOM HUD, readout tags (`Readouts.ts`) and what is printed on
+- `src/audio/`: procedural sound effects and ambience.
+- `src/config.ts`, `src/settings.ts`: release links and version; player settings.
+- `src/ui/`: the pause menu (`PauseMenu.ts`), the slim DOM HUD, readout tags (`Readouts.ts`) and what is printed on
   each paper (`paperContent.ts`).
 - `src/save/`: versioned save/load (migrates v2 and the old `pcb-workbench-v1` saves).

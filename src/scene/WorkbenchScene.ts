@@ -92,7 +92,7 @@ export class WorkbenchScene {
   private lineKey = ''
   private envMap: THREE.Texture
 
-  constructor(host: HTMLElement) {
+  constructor(host: HTMLElement, opts: { antialias?: boolean | null } = {}) {
     this.host = host
     this.scene.background = new THREE.Color(STREET_FOG.color)
     // Fog only reaches the street: it starts well beyond the far wall.
@@ -102,7 +102,7 @@ export class WorkbenchScene {
     // Multisampling is a big share of the fill cost. High-density screens
     // (devicePixelRatio ≥ 1.5) hide the jaggies anyway, so they go without.
     const aaParam = new URLSearchParams(location.search).get('aa')
-    const antialias = aaParam ? aaParam !== '0' : (window.devicePixelRatio || 1) < 1.5
+    const antialias = aaParam ? aaParam !== '0' : (opts.antialias ?? (window.devicePixelRatio || 1) < 1.5)
     this.renderer = new THREE.WebGLRenderer({ antialias, powerPreference: 'high-performance' })
     this.quality = new RenderQuality(this.renderer)
     this.renderer.shadowMap.enabled = true
@@ -723,10 +723,32 @@ export class WorkbenchScene {
     this.heldTarget = point.clone()
   }
 
-  /** 2 = sharp, 1 = native pixels, 0 = reduced resolution. Locks the level. */
+  /** 3 = ultra, 2 = sharp, 1 = native pixels, 0 = reduced resolution. Locks the level. */
   setQuality(q: Quality): void {
     this.quality.set(q)
     this.resize()
+  }
+
+  /** Start sharp and step down on slow frames. */
+  setAutoQuality(): void {
+    this.quality.set(2, false)
+    this.resize()
+  }
+
+  get qualityLevel(): Quality {
+    return this.quality.level
+  }
+
+  /** Shadows on or off; materials recompile for the change. */
+  setShadows(on: boolean): void {
+    if (this.renderer.shadowMap.enabled === on) return
+    this.renderer.shadowMap.enabled = on
+    this.scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined
+      if (!m) return
+      for (const mat of Array.isArray(m) ? m : [m]) mat.needsUpdate = true
+    })
+    this.shadowsDirty = true
   }
 
 

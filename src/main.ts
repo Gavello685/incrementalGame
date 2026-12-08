@@ -1,5 +1,8 @@
 import './ui/styles.css'
 import * as THREE from 'three'
+import { Sound, type SfxName } from './audio/Sound.ts'
+import { loadSettings, saveSettings, type Settings } from './settings.ts'
+import { PauseMenu } from './ui/PauseMenu.ts'
 import {
   addTrace,
   canPlace,
@@ -151,7 +154,26 @@ let greeted = false
 
 // ── UI + scene ─────────────────────────────────────────────────
 
+const settings: Settings = loadSettings()
+const sound = new Sound()
+const sfx = (name: SfxName, gain?: number) => sound.play(name, { gain })
+
 const hud = new Hud(app, {
+  onMenu: () => (menu.isOpen ? resume() : openMenu('pause')),
+})
+hud.onToast = (tone) => {
+  if (tone === 'warn') sfx('error')
+}
+
+const scene = new WorkbenchScene(hud.getThreeHost(), {
+  antialias: settings.graphics.antialias === 'auto' ? null : settings.graphics.antialias === 'on',
+})
+const readouts = new Readouts(hud.readoutLayer())
+
+// ── Pause / title menu ─────────────────────────────────────────
+
+const menu = new PauseMenu(app, settings, {
+  onResume: () => resume(),
   onSave: () => {
     persist()
     hud.toast('Game saved', 'good')
@@ -159,13 +181,103 @@ const hud = new Hud(app, {
   onReset: () => {
     clearSave()
     hardReset()
+    resume()
     hud.toast('A fresh start', 'warn')
   },
+  onManual: () => {
+    resume()
+    if (screenMode !== 'bench') setScreenMode('bench')
+    setTimeout(() => inspect(manual), 350)
+  },
+  onChange: (_s, what) => applySettings(what),
+  onSfx: (name) => {
+    // Menu sounds play even while paused.
+    sound.setPaused(false)
+    sfx(name)
+    sound.setPaused(menu.isOpen)
+  },
 })
+let pausedAt = 0
+let pendingToasts: Array<[string, 'info' | 'warn' | 'good']> = []
 
-const scene = new WorkbenchScene(hud.getThreeHost())
-const readouts = new Readouts(hud.readoutLayer())
-scene.rig.onLockChange = () => updateStatus()
+function openMenu(mode: 'title' | 'pause'): void {
+  if (menu.isOpen) return
+  scene.rig.unlockPointer()
+  scene.rig.blockKeys = true
+  // Let go of anything mid-gesture.
+  if (stroke) finishStroke()
+  press = null
+  pausedAt = Date.now()
+  sound.setPaused(true)
+  hud.setFps(null)
+  menu.open(mode, { name: progress.businessName, hasSave: hasSave })
+  updateAutoNote()
+}
+
+function resume(): void {
+  if (!menu.isOpen) return
+  const wasTitle = menu.currentMode === 'title'
+  menu.close()
+  sound.unlock()
+  sound.setPaused(false)
+  scene.rig.blockKeys = !!scene.inspecting
+  // Parcels in the post don't arrive while the game is paused.
+  const gap = Date.now() - pausedAt
+  for (const d of progress.deliveries) d.eta += gap
+  last = performance.now()
+  for (const [m, t] of pendingToasts) hud.toast(m, t)
+  pendingToasts = []
+  if (wasTitle && !greeted && progress.businessName) {
+    greeted = true
+    setTimeout(() => hud.toast(`Welcome back to ${progress.businessName}`, 'good'), 300)
+  }
+  refresh()
+}
+
+function applySettings(what = 'all'): void {
+  const g = settings.graphics
+  if (what === 'all' || what === 'sound') {
+    sound.setLevels(settings.sound)
+    sound.muteInBackground = settings.sound.muteInBackground
+  }
+  if (what === 'all' || what === 'quality') {
+    if (g.quality === 'auto') scene.setAutoQuality()
+    else scene.setQuality(({ low: 0, medium: 1, high: 2, ultra: 3 } as const)[g.quality])
+    updateAutoNote()
+  }
+  if (what === 'all' || what === 'shadows') scene.setShadows(g.shadows)
+  if (what === 'all' || what === 'fov') scene.rig.walkFov = g.fov
+  if (what === 'all' || what === 'controls') {
+    scene.rig.sensitivity = settings.controls.sensitivity
+    scene.rig.invertY = settings.controls.invertY
+  }
+  saveSettings(settings)
+}
+
+function updateAutoNote(): void {
+  const names = ['Low', 'Medium', 'High', 'Ultra']
+  menu.setAutoLevelNote(`Auto: running at ${names[scene.qualityLevel]} right now`)
+}
+
+// Browsers only start audio from a click or key press.
+const unlockAudio = () => sound.unlock()
+window.addEventListener('pointerdown', unlockAudio, { capture: true })
+window.addEventListener('keydown', unlockAudio, { capture: true })
+scene.rig.onLockChange = (locked) => {
+  if (!locked) lockReleasedAt = performance.now()
+  updateStatus()
+}
+scene.rig.onStep = () => sfx('step', 0.6)
+scene.packing.onPhase = (phase) => {
+  if (phase === 'drop') sfx('boardUp', 0.7)
+  if (phase === 'fold') {
+    sfx('boxDrop')
+    setTimeout(() => sfx('boxFold'), 120)
+  }
+  if (phase === 'tape') sfx('tape')
+  if (phase === 'label') sfx('printer')
+}
+let lockReleasedAt = 0
 scene.rig.onWheelOverride = (e) => {
   if (!hand || screenMode !== 'bench') return false
   wheelAcc += e.deltaY
@@ -274,6 +386,7 @@ function refresh(): void {
   circuit = analyzeCircuit(board)
   const order = activeOrder()
   validation = order ? validateOrder(board, order.spec, circuit) : null
+  circuitSounds(order?.instanceId ?? null)
   if (!carrying) scene.syncBoard(board, circuit)
   const parts = unlockedParts(progress)
   scene.setBins(parts, (id) => stockOf(progress, id), (id) => onOrder(progress, id), hand?.type ?? null)
@@ -290,6 +403,32 @@ function refresh(): void {
   hud.renderStats(progress)
   updateHoverVisuals()
   updateStatus()
+}
+
+/**
+ * Sounds from the board itself: a chime when the checklist goes green, a
+ * pop when an LED is driven too hard, a crackle on a short, and the buzz of
+ * a powered buzzer while you're at the bench.
+ */
+let lastCircuit = { order: null as string | null, ok: false, burnt: 0, short: false }
+function circuitSounds(orderId: string | null): void {
+  let burnt = 0
+  let buzzing = false
+  for (const c of board.components) {
+    const r = circuit.parts.get(c.uid)
+    if (!r) continue
+    if (r.overdriven) burnt++
+    if (COMPONENT_CATALOG[c.type].e.kind === 'buzzer' && r.working) buzzing = true
+  }
+  const ok = !!validation?.ok
+  const same = lastCircuit.order === orderId
+  if (same) {
+    if (ok && !lastCircuit.ok) sfx('valid')
+    if (burnt > lastCircuit.burnt) sfx('pop')
+    if (circuit.hasShort && !lastCircuit.short) sfx('zap')
+  }
+  lastCircuit = { order: orderId, ok, burnt, short: circuit.hasShort }
+  sound.setBuzz(buzzing && screenMode === 'bench' && !carrying && !menu.isOpen)
 }
 
 function syncNotes(): void {
@@ -409,6 +548,7 @@ function setScreenMode(mode: ScreenMode): void {
     hud.toast('Board back on the mat')
   }
   screenMode = mode
+  sfx('sit', 0.8)
   stroke = null
   press = null
   hud.setScreenMode(mode)
@@ -432,6 +572,8 @@ function setScreenMode(mode: ScreenMode): void {
 }
 
 function inspect(p: Paper | null): void {
+  if (p && p !== scene.inspecting) sfx('paperUp')
+  else if (!p && scene.inspecting) sfx('paperDown')
   if (scene.inspecting) scene.inspecting.setHover(null)
   scene.inspect(p)
   scene.rig.blockKeys = !!p
@@ -452,6 +594,7 @@ function putDown(): void {
 function setKnife(on: boolean): void {
   if (on === knife) return
   knife = on
+  sfx('knife', on ? 1 : 0.6)
   if (on) returnHand()
   scene.setKnifeInHand(on)
   updateHoverVisuals()
@@ -468,6 +611,7 @@ function grabFromBin(id: ComponentId): boolean {
   returnHand()
   setKnife(false)
   addStock(id, -1)
+  sfx('pick')
   hand = { type: id, rotation: lastRotation.get(id) ?? 0 }
   scene.setHeld(id, hand.rotation)
   refresh()
@@ -477,6 +621,7 @@ function grabFromBin(id: ComponentId): boolean {
 function returnHand(): void {
   if (!hand) return
   addStock(hand.type, 1)
+  sfx('return')
   hand = null
   scene.setHeld(null)
   refresh()
@@ -485,6 +630,7 @@ function returnHand(): void {
 function rotateHand(step = 1): void {
   if (!hand) return
   hand.rotation = (hand.rotation + step) % 4
+  sfx('rotate')
   lastRotation.set(hand.type, hand.rotation)
   scene.setHeld(hand.type, hand.rotation)
   updateHoverVisuals()
@@ -503,6 +649,7 @@ function placeHand(cell: GridPos): boolean {
   }
   pushUndo()
   placeComponent(board, hand.type, cell, hand.rotation)
+  sfx('place')
   hand = null
   scene.setHeld(null)
   refresh()
@@ -519,6 +666,7 @@ function pickUpPart(cell: GridPos): boolean {
   }
   pushUndo()
   removeComponent(board, occupant.uid)
+  sfx('pick')
   // The part is still "out of the bin" while in hand: count it back for undo.
   hand = { type: occupant.type, rotation: occupant.rotation }
   scene.setHeld(occupant.type, occupant.rotation)
@@ -549,6 +697,7 @@ function swapBlank(w: number, h: number): void {
   for (const c of board.components) if (!c.locked) placeComponent(next, c.type, c.origin, c.rotation)
   for (const t of board.traces) addTrace(next, t.a, t.b)
   board = next
+  sfx('blank')
   hud.toast(`Swapped to a ${w}×${h} blank (${formatMoney(blankCost(progress, w, h))})`)
   refresh()
 }
@@ -564,6 +713,7 @@ function pickUpBoard(): void {
   setKnife(false)
   if (scene.inspecting) inspect(null)
   carrying = true
+  sfx('boardUp')
   setScreenMode('walk')
   scene.carryBoard(true)
   hud.toast('Carry it to the packing table by the right-hand window', 'good')
@@ -591,6 +741,8 @@ function ship(order: ActiveOrder, built: BoardState): void {
   progress.cash = roundMoney(progress.cash + t.price - blank - copper)
   progress.reputation += t.rep + (stars - 1)
   progress.boardsShipped += 1
+  sfx('cash')
+  setTimeout(() => sfx('order'), 1400)
 
   const result = recordBlueprint(blueprints, makeBlueprint(t, built, list, stars))
   if (level(progress, 'production_line') > 0 && !prod.selected) prod.selected = t.key
@@ -665,6 +817,7 @@ function signRegistration(): void {
 
 function pressPaper(p: Paper, spot: string): void {
   const [kind, arg] = spot.split(':')
+  sfx(kind === 'tab' || kind === 'page' || kind === 'field' ? 'paperDown' : 'stamp', kind === 'tab' || kind === 'page' ? 0.6 : 1)
   if (p === catalogue) {
     if (kind === 'tab') catTab = arg as CatalogueTab
     if (kind === 'buy') {
@@ -742,14 +895,14 @@ function updateHoverVisuals(): void {
 }
 
 const BENCH_HINTS =
-  '<kbd>W A S D</kbd>or drag the desk to look around <kbd>Wheel</kbd>zoom <kbd>H</kbd>recentre · <kbd>R</kbd>turn part <kbd>X</kbd>knife <kbd>C</kbd>catalogue <kbd>Space</kbd>pick up board <kbd>Ctrl Z</kbd>undo <kbd>E</kbd>stand up'
+  '<kbd>W A S D</kbd>or drag the desk to look around <kbd>Wheel</kbd>zoom <kbd>H</kbd>recentre · <kbd>R</kbd>turn part <kbd>X</kbd>knife <kbd>C</kbd>catalogue <kbd>Space</kbd>pick up board <kbd>Ctrl Z</kbd>undo <kbd>E</kbd>stand up <kbd>Esc</kbd>menu'
 
 function updateStatus(): void {
   if (screenMode === 'walk') {
     hud.setHints(
       carrying
         ? 'Carrying the board · the packing table is by the right-hand window · <kbd>E</kbd>sit back down'
-        : 'Click to look around · <kbd>W A S D</kbd>walk · click the desk or <kbd>E</kbd>to sit · <kbd>Esc</kbd>frees the mouse',
+        : 'Click to look around · <kbd>W A S D</kbd>walk · click the desk or <kbd>E</kbd>to sit · <kbd>Esc</kbd>frees the mouse, again for the menu',
     )
     const order = activeOrder()
     hud.setStatus(
@@ -1050,6 +1203,7 @@ window.addEventListener('pointerup', (ev) => {
       const pos = p.drag.paper.home.pos
       const rot = new THREE.Euler().setFromQuaternion(p.drag.paper.home.quat).y
       if (order) order.note = [pos.x, pos.z, rot]
+      sfx('paperDown', 0.5)
       updateCursor()
     } else {
       inspect(p.drag.paper)
@@ -1078,8 +1232,11 @@ function finishStroke(): void {
     } else if (occupant) {
       removeComponent(board, occupant.uid)
       addStock(occupant.type, 1)
+      sfx('cut')
+      sfx('return')
       s.changed = true
     } else if (removeTracesAt(board, s.path[0]) > 0) {
+      sfx('cut')
       s.changed = true
     }
   }
@@ -1107,18 +1264,23 @@ function extendStroke(cell: GridPos): void {
         if (s.added.has(key)) {
           removeTrace(board, cur, step)
           s.added.delete(key)
+          sfx('unwire')
           changed = true
         }
         s.path.pop()
       } else {
         if (addTrace(board, cur, step)) {
           s.added.add(segmentKey(cur, step))
+          sfx('wire')
           changed = true
         }
         s.path.push(step)
       }
     } else {
-      if (removeTrace(board, cur, step)) changed = true
+      if (removeTrace(board, cur, step)) {
+        sfx('cut')
+        changed = true
+      }
       s.path.push(step)
     }
   }
@@ -1132,6 +1294,17 @@ function extendStroke(cell: GridPos): void {
 
 window.addEventListener('keydown', (e) => {
   if (isTyping(e)) return
+  if (menu.isOpen) {
+    if (e.code === 'Escape' || e.code === 'KeyP') {
+      e.preventDefault()
+      if (menu.currentMode === 'pause') resume()
+    }
+    return
+  }
+  if (e.code === 'KeyP') {
+    openMenu('pause')
+    return
+  }
   // Typing the business name onto the registration form.
   if (scene.inspecting === registration && regEditing) {
     if (e.key === 'Enter') signRegistration()
@@ -1141,6 +1314,7 @@ window.addEventListener('keydown', (e) => {
     } else if (e.key === 'Backspace') regDraft = regDraft.slice(0, -1)
     else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && regDraft.length < 30) regDraft += e.key
     else return
+    sfx('type')
     e.preventDefault()
     refresh()
     return
@@ -1154,7 +1328,8 @@ window.addEventListener('keydown', (e) => {
     if (scene.inspecting) putDown()
     else if (hand) returnHand()
     else if (knife) setKnife(false)
-    else setScreenMode('walk')
+    // The Esc that frees the captured mouse shouldn't also open the menu.
+    else if (!scene.rig.isLocked() && performance.now() - lockReleasedAt > 250) openMenu('pause')
     return
   }
   if (scene.inspecting) return
@@ -1213,8 +1388,11 @@ function lineLevels() {
   }
 }
 
+let hasSave = false
+
 function boot(): void {
   const data = loadGame()
+  hasSave = !!data
   if (data) {
     const restored = restoreFromSave(data)
     progress = restored.progress
@@ -1229,25 +1407,54 @@ function boot(): void {
       progress.cash = roundMoney(progress.cash + off.cash)
       progress.boardsProduced += off.boards
       prod.earned = roundMoney(prod.earned + off.cash)
-      setTimeout(() => hud.toast(`While you were away the line built ${off.boards} boards: +${formatMoney(off.cash)}`, 'good'), 600)
+      pendingToasts.push([`While you were away the line built ${off.boards} boards: +${formatMoney(off.cash)}`, 'good'])
     }
   }
   ensureOrders()
   hud.setScreenMode('walk')
+  applySettings()
   refresh()
   requestAnimationFrame(updateInsets)
+  openMenu('title')
 }
 
 boot()
 
 let last = performance.now()
+let fpsLast = last
 let saveTimer = 0
 let insetTimer = 0
 let slowTimer = 0
 
+let pausedRender = 0
+let fpsFrames = 0
+let fpsClock = 0
+
 function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000)
   last = now
+
+  // Paused: nothing moves; the shop is redrawn now and then behind the menu.
+  if (menu.isOpen) {
+    pausedRender += dt
+    if (pausedRender > 0.25) {
+      pausedRender = 0
+      scene.render(0)
+    }
+    requestAnimationFrame(frame)
+    return
+  }
+
+  if (settings.graphics.showFps) {
+    fpsFrames++
+    fpsClock += (now - fpsLast) / 1000
+    if (fpsClock >= 0.5) {
+      hud.setFps(Math.round(fpsFrames / fpsClock))
+      fpsFrames = 0
+      fpsClock = 0
+    }
+  } else hud.setFps(null)
+  fpsLast = now
 
   tickProduction(prod, progress, blueprints, dt)
   scene.syncLine(lineLevels(), prod, prod.status)
@@ -1258,6 +1465,7 @@ function frame(now: number): void {
     slowTimer = 0
     const arrived = receiveDeliveries(progress)
     if (arrived.length) {
+      sfx('delivery')
       for (const d of arrived) hud.toast(`Delivery from Sparks & Sons: ${d.qty} × ${COMPONENT_CATALOG[d.part].name}`, 'good')
       refresh()
     }
@@ -1306,7 +1514,13 @@ requestAnimationFrame(frame)
 
 window.addEventListener('beforeunload', persist)
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') persist()
+  const hidden = document.visibilityState === 'hidden'
+  sound.setHidden(hidden)
+  if (hidden) {
+    persist()
+    // Switching away pauses the shop.
+    openMenu('pause')
+  }
 })
 
 // Console helpers for testing: window.__bb
@@ -1332,7 +1546,15 @@ window.__bb = {
     name: progress.businessName,
     board: `${board.width}x${board.height}`,
   }),
-  sit: () => setScreenMode('bench'),
+  sit: () => {
+    resume()
+    setScreenMode('bench')
+  },
+  menu: (open: boolean) => (open ? openMenu('pause') : resume()),
+  menuOpen: () => menu.isOpen,
+  audio: () => ({ unlocked: sound.unlocked }),
+  sfx: (n: SfxName) => sfx(n),
+  settings: () => settings,
   stand: () => setScreenMode('walk'),
   carry: () => pickUpBoard(),
   pack: () => packBoard(),

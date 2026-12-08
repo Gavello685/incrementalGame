@@ -62,6 +62,13 @@ export class CameraRig {
   private fromPos = new THREE.Vector3()
   private fromQuat = new THREE.Quaternion()
   private fromFov = WALK_FOV
+  /** Player settings. */
+  walkFov = WALK_FOV
+  sensitivity = 1
+  invertY = false
+  /** Fires on each footstep while walking. */
+  onStep: (() => void) | null = null
+  private stride = 0
   private fromOffset = 0
 
   private dragging = false
@@ -306,11 +313,13 @@ export class CameraRig {
     const dx = e.movementX || 0
     const dy = e.movementY || 0
     if (this.mode === 'walk') {
-      this.walkYaw -= dx * 0.0022
-      this.walkPitch = THREE.MathUtils.clamp(this.walkPitch - dy * 0.0022, -1.45, 1.2)
+      const k = 0.0022 * this.sensitivity
+      this.walkYaw -= dx * k
+      this.walkPitch = THREE.MathUtils.clamp(this.walkPitch - dy * k * (this.invertY ? -1 : 1), -1.45, 1.2)
     } else {
-      this.benchYaw = THREE.MathUtils.clamp(this.benchYaw - dx * 0.004, -0.9, 0.9)
-      this.benchPitch = THREE.MathUtils.clamp(this.benchPitch + dy * 0.004, 0.55, 1.45)
+      const k = 0.004 * this.sensitivity
+      this.benchYaw = THREE.MathUtils.clamp(this.benchYaw - dx * k, -0.9, 0.9)
+      this.benchPitch = THREE.MathUtils.clamp(this.benchPitch + dy * k * (this.invertY ? -1 : 1), 0.55, 1.45)
     }
   }
 
@@ -336,7 +345,7 @@ export class CameraRig {
     return {
       pos: this.walkPos.clone(),
       quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(this.walkPitch, this.walkYaw, 0, 'YXZ')),
-      fov: WALK_FOV,
+      fov: this.walkFov,
     }
   }
 
@@ -418,6 +427,11 @@ export class CameraRig {
       this.velocity.multiplyScalar(Math.exp(-10 * dt))
     }
     this.walkPos.addScaledVector(this.velocity, dt)
+    this.stride += this.velocity.length() * dt
+    if (this.stride > 0.68) {
+      this.stride = 0
+      this.onStep?.()
+    }
     this.walkPos.x = THREE.MathUtils.clamp(this.walkPos.x, this.bounds.minX, this.bounds.maxX)
     this.walkPos.z = THREE.MathUtils.clamp(this.walkPos.z, this.bounds.minZ, this.bounds.maxZ)
   }

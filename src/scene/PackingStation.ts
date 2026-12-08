@@ -24,7 +24,7 @@ interface Flap {
   open: number
 }
 
-type Phase = 'idle' | 'drop' | 'fold' | 'tape' | 'label' | 'stow' | 'reset'
+export type Phase = 'idle' | 'drop' | 'fold' | 'tape' | 'label' | 'stow' | 'reset'
 
 export class PackingStation {
   readonly root = new THREE.Group()
@@ -218,6 +218,7 @@ export class PackingStation {
     this.busy = true
     this.phase = 'drop'
     this.t = 0
+    this.onPhase?.('drop')
     this.board = board
     board.updateMatrixWorld(true)
     board.getWorldPosition(this.boardFrom)
@@ -352,7 +353,11 @@ export class PackingStation {
   private next(p: Phase): void {
     this.phase = p
     this.t = 0
+    this.onPhase?.(p)
   }
+
+  /** Fires as each packing step starts (for sound). */
+  onPhase: ((p: Phase) => void) | null = null
 }
 
 function closedParcel(): THREE.Group {
