@@ -48,68 +48,109 @@ export function plasterTexture(): THREE.CanvasTexture {
   return t
 }
 
-/** Honey-oak planks running front to back. */
+/**
+ * Honey-oak planks running front to back. The texture tiles seamlessly:
+ * planks that run off the bottom edge carry on from the top, and every
+ * plank's grain is drawn twice so both halves match.
+ */
 export function plankTexture(): THREE.CanvasTexture {
   const r = rng(42)
-  const W = 1024
-  const cols = 8
+  const W = 2048
+  const cols = 16
   const pw = W / cols
+  interface Plank {
+    y: number
+    len: number
+    hue: number
+    light: number
+    sat: number
+    grain: Array<{ gx: number; a: number; w: number; dark: number; amp: number; freq: number; ph: number }>
+    knot: { kx: number; ky: number } | null
+  }
   const t = paint(W, W, (ctx) => {
     for (let c = 0; c < cols; c++) {
-      let y = -r() * 600
-      while (y < W) {
-        const len = 380 + r() * 520
-        const hue = 27 + r() * 7
-        const light = 40 + r() * 11
-        const sat = 30 + r() * 12
-        const x = c * pw
-        const g = ctx.createLinearGradient(x, 0, x + pw, 0)
-        g.addColorStop(0, `hsl(${hue},${sat}%,${light - 3}%)`)
-        g.addColorStop(0.5, `hsl(${hue},${sat}%,${light + 2}%)`)
-        g.addColorStop(1, `hsl(${hue},${sat}%,${light - 4}%)`)
-        ctx.fillStyle = g
-        ctx.fillRect(x, y, pw, len)
-        // Grain
-        ctx.save()
-        ctx.beginPath()
-        ctx.rect(x, y, pw, len)
-        ctx.clip()
-        for (let k = 0; k < 22; k++) {
-          const gx = x + r() * pw
-          ctx.strokeStyle = `hsla(${hue - 6},${sat + 10}%,${light - 18 - r() * 10}%,${0.12 + r() * 0.18})`
-          ctx.lineWidth = 0.6 + r() * 1.6
-          ctx.beginPath()
-          ctx.moveTo(gx, y)
-          const amp = 2 + r() * 6
-          const freq = 0.004 + r() * 0.01
-          const ph = r() * 6
-          for (let yy = y; yy <= y + len; yy += 12) ctx.lineTo(gx + Math.sin(yy * freq + ph) * amp, yy)
-          ctx.stroke()
-        }
-        if (r() < 0.25) {
-          const kx = x + 20 + r() * (pw - 40)
-          const ky = y + 40 + r() * (len - 80)
-          const kg = ctx.createRadialGradient(kx, ky, 0, kx, ky, 9)
-          kg.addColorStop(0, 'rgba(70,40,15,0.75)')
-          kg.addColorStop(1, 'rgba(70,40,15,0)')
-          ctx.fillStyle = kg
-          ctx.beginPath()
-          ctx.ellipse(kx, ky, 7, 12, 0, 0, Math.PI * 2)
-          ctx.fill()
-        }
-        ctx.restore()
-        // End seam
-        ctx.fillStyle = 'rgba(60,35,15,0.55)'
-        ctx.fillRect(x, y + len - 2, pw, 2)
-        y += len
+      const x = c * pw
+      // Lengths that add up to exactly one tile, starting at a random offset.
+      const lens: number[] = []
+      let total = 0
+      while (total < W * 0.82) {
+        const l = 420 + r() * 560
+        lens.push(l)
+        total += l
       }
-      // Long seam between planks
-      ctx.fillStyle = 'rgba(55,32,14,0.6)'
-      ctx.fillRect(c * pw, 0, 2, W)
-      ctx.fillStyle = 'rgba(255,240,210,0.12)'
-      ctx.fillRect(c * pw + 2, 0, 1, W)
+      const k = W / total
+      let y = r() * W
+      const planks: Plank[] = lens.map((l) => {
+        const len = l * k
+        const p: Plank = {
+          y,
+          len,
+          hue: 27 + r() * 7,
+          light: 40 + r() * 10,
+          sat: 30 + r() * 12,
+          grain: Array.from({ length: 22 }, () => ({
+            gx: r() * pw,
+            a: 0.1 + r() * 0.16,
+            w: 0.6 + r() * 1.6,
+            dark: 18 + r() * 10,
+            amp: 2 + r() * 6,
+            freq: (Math.PI * 2 * (1 + Math.floor(r() * 3))) / len,
+            ph: r() * 6,
+          })),
+          knot: r() < 0.25 ? { kx: 20 + r() * (pw - 40), ky: 40 + r() * (len - 80) } : null,
+        }
+        y += len
+        return p
+      })
+      for (const p of planks) {
+        for (const off of [0, -W, W]) {
+          const py = p.y + off
+          if (py > W || py + p.len < 0) continue
+          drawPlank(ctx, x, py, pw, p)
+        }
+      }
+      // Long seam between planks (one per column, so it wraps sideways too).
+      ctx.fillStyle = 'rgba(55,32,14,0.55)'
+      ctx.fillRect(x, 0, 2, W)
+      ctx.fillStyle = 'rgba(255,240,210,0.1)'
+      ctx.fillRect(x + 2, 0, 1, W)
     }
   })
+  function drawPlank(ctx: CanvasRenderingContext2D, x: number, y: number, pw: number, p: Plank): void {
+    const g = ctx.createLinearGradient(x, 0, x + pw, 0)
+    g.addColorStop(0, `hsl(${p.hue},${p.sat}%,${p.light - 3}%)`)
+    g.addColorStop(0.5, `hsl(${p.hue},${p.sat}%,${p.light + 2}%)`)
+    g.addColorStop(1, `hsl(${p.hue},${p.sat}%,${p.light - 4}%)`)
+    ctx.fillStyle = g
+    ctx.fillRect(x, y, pw, p.len)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(x, y, pw, p.len)
+    ctx.clip()
+    for (const gr of p.grain) {
+      ctx.strokeStyle = `hsla(${p.hue - 6},${p.sat + 10}%,${p.light - gr.dark}%,${gr.a})`
+      ctx.lineWidth = gr.w
+      ctx.beginPath()
+      ctx.moveTo(x + gr.gx + Math.sin(gr.ph) * gr.amp, y)
+      for (let yy = 0; yy <= p.len; yy += 12) ctx.lineTo(x + gr.gx + Math.sin(yy * gr.freq + gr.ph) * gr.amp, y + yy)
+      ctx.stroke()
+    }
+    if (p.knot) {
+      const kx = x + p.knot.kx
+      const ky = y + p.knot.ky
+      const kg = ctx.createRadialGradient(kx, ky, 0, kx, ky, 9)
+      kg.addColorStop(0, 'rgba(70,40,15,0.75)')
+      kg.addColorStop(1, 'rgba(70,40,15,0)')
+      ctx.fillStyle = kg
+      ctx.beginPath()
+      ctx.ellipse(kx, ky, 7, 12, 0, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+    // End joint
+    ctx.fillStyle = 'rgba(60,35,15,0.5)'
+    ctx.fillRect(x, y + p.len - 2, pw, 2)
+  }
   t.wrapS = t.wrapT = THREE.RepeatWrapping
   return t
 }
@@ -165,236 +206,6 @@ export function rugTexture(): THREE.CanvasTexture {
       ctx.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.07)'
       ctx.fillRect(r() * 1024, r() * 768, 2, 2)
     }
-  })
-}
-
-/** The facade across the street and the sky, 24 m × 12 m; bottom edge = street level. */
-export function streetBackdropTexture(): THREE.CanvasTexture {
-  const r = rng(11)
-  const W = 2048
-  const H = 1024
-  const px = W / 24 // pixels per metre
-  return paint(W, H, (ctx) => {
-    const sky = ctx.createLinearGradient(0, 0, 0, H)
-    sky.addColorStop(0, '#6ea6dc')
-    sky.addColorStop(0.55, '#bcd8ee')
-    sky.addColorStop(1, '#f5e6cf')
-    ctx.fillStyle = sky
-    ctx.fillRect(0, 0, W, H)
-    // Soft clouds
-    for (let i = 0; i < 9; i++) {
-      const cx = r() * W
-      const cy = 60 + r() * 260
-      for (let k = 0; k < 7; k++) {
-        const g = ctx.createRadialGradient(cx + k * 40 - 120, cy + Math.sin(k) * 14, 0, cx + k * 40 - 120, cy + Math.sin(k) * 14, 70 + r() * 40)
-        g.addColorStop(0, 'rgba(255,255,255,0.55)')
-        g.addColorStop(1, 'rgba(255,255,255,0)')
-        ctx.fillStyle = g
-        ctx.fillRect(cx - 300, cy - 150, 600, 300)
-      }
-    }
-    // Hazy distant skyline
-    ctx.fillStyle = 'rgba(150,170,195,0.55)'
-    let x = 0
-    while (x < W) {
-      const w = 60 + r() * 140
-      const h = 340 + r() * 260
-      ctx.fillRect(x, H - h, w, h)
-      x += w + r() * 20
-    }
-    // Buildings across the street
-    const palette = ['#c7735a', '#d9a77c', '#9eb3c2', '#b5826d', '#e3cfa3', '#8fa58b', '#d98f6a']
-    const ground = H
-    x = -40
-    let i = 0
-    while (x < W) {
-      const wM = 4 + r() * 3.5
-      const hM = 5.2 + r() * 3.6
-      const bw = wM * px
-      const bh = hM * px
-      const top = ground - bh
-      const base = palette[i % palette.length]
-      ctx.fillStyle = base
-      ctx.fillRect(x, top, bw, bh)
-      // Brick / render texture
-      const brick = i % 2 === 0
-      if (brick) {
-        ctx.fillStyle = 'rgba(0,0,0,0.07)'
-        for (let by = top; by < ground; by += 6) {
-          ctx.fillRect(x, by, bw, 1)
-          const off = ((by - top) / 6) % 2 === 0 ? 0 : 7
-          for (let bx = x + off; bx < x + bw; bx += 14) ctx.fillRect(bx, by, 1, 6)
-        }
-      }
-      // Side shading for depth
-      const sg = ctx.createLinearGradient(x, 0, x + bw, 0)
-      sg.addColorStop(0, 'rgba(0,0,0,0.12)')
-      sg.addColorStop(0.15, 'rgba(0,0,0,0)')
-      sg.addColorStop(0.9, 'rgba(255,255,255,0)')
-      sg.addColorStop(1, 'rgba(255,255,255,0.08)')
-      ctx.fillStyle = sg
-      ctx.fillRect(x, top, bw, bh)
-      // Cornice
-      ctx.fillStyle = 'rgba(255,255,255,0.55)'
-      ctx.fillRect(x - 4, top, bw + 8, 10)
-      ctx.fillStyle = 'rgba(0,0,0,0.18)'
-      ctx.fillRect(x - 4, top + 10, bw + 8, 4)
-      if (r() < 0.5) {
-        ctx.fillStyle = 'rgba(90,70,60,0.9)'
-        ctx.fillRect(x + bw * (0.2 + r() * 0.5), top - 30, 18, 30)
-      }
-      // Upper windows
-      const shopH = 3.4 * px
-      const nCols = Math.max(2, Math.round(wM / 1.5))
-      const colW = bw / nCols
-      for (let fy = top + 0.9 * px; fy < ground - shopH - 1.3 * px; fy += 2.8 * px) {
-        for (let c = 0; c < nCols; c++) {
-          const wx = x + c * colW + colW * 0.25
-          const ww = colW * 0.5
-          const wh = 1.55 * px
-          const glass = ctx.createLinearGradient(wx, fy, wx + ww, fy + wh)
-          glass.addColorStop(0, '#3d5468')
-          glass.addColorStop(0.45, '#7f9db5')
-          glass.addColorStop(0.55, '#4c6479')
-          glass.addColorStop(1, '#2d3f50')
-          ctx.fillStyle = glass
-          ctx.fillRect(wx, fy, ww, wh)
-          if (r() < 0.35) {
-            ctx.fillStyle = r() < 0.5 ? 'rgba(240,225,190,0.85)' : 'rgba(210,120,100,0.8)'
-            ctx.fillRect(wx, fy, ww * 0.3, wh)
-          }
-          ctx.strokeStyle = 'rgba(250,246,238,0.85)'
-          ctx.lineWidth = 3
-          ctx.strokeRect(wx, fy, ww, wh)
-          ctx.beginPath()
-          ctx.moveTo(wx + ww / 2, fy)
-          ctx.lineTo(wx + ww / 2, fy + wh)
-          ctx.stroke()
-          ctx.fillStyle = 'rgba(250,246,238,0.95)'
-          ctx.fillRect(wx - 4, fy + wh, ww + 8, 6)
-          if (r() < 0.3) {
-            ctx.fillStyle = '#4f8a4b'
-            for (let k = 0; k < 4; k++) {
-              ctx.beginPath()
-              ctx.arc(wx + 6 + k * (ww / 4), fy + wh - 2, 7, 0, Math.PI * 2)
-              ctx.fill()
-            }
-          }
-        }
-      }
-      // Shopfront
-      const sy = ground - shopH
-      ctx.fillStyle = 'rgba(40,40,45,0.9)'
-      ctx.fillRect(x + 8, sy + 0.9 * px, bw - 16, shopH - 0.9 * px)
-      const sw = ctx.createLinearGradient(x, sy, x + bw, ground)
-      sw.addColorStop(0, '#5f7d92')
-      sw.addColorStop(0.5, '#a9c2d3')
-      sw.addColorStop(1, '#4a6476')
-      ctx.fillStyle = sw
-      ctx.fillRect(x + 18, sy + 1.2 * px, bw * 0.62, shopH - 1.5 * px)
-      ctx.fillStyle = '#6b4a33'
-      ctx.fillRect(x + bw * 0.7, sy + 1.2 * px, bw * 0.2, shopH - 1.2 * px)
-      // Awning
-      const aw = ['#e07a5f', '#2a9d8f', '#f2c14e', '#3d5a80'][i % 4]
-      const stripes = Math.round(bw / 22)
-      for (let s = 0; s < stripes; s++) {
-        ctx.fillStyle = s % 2 ? '#fbf3e4' : aw
-        ctx.beginPath()
-        ctx.moveTo(x + (s * bw) / stripes, sy + 0.5 * px)
-        ctx.lineTo(x + ((s + 1) * bw) / stripes, sy + 0.5 * px)
-        ctx.lineTo(x + ((s + 1) * bw) / stripes + 6, sy + 1.25 * px)
-        ctx.lineTo(x + (s * bw) / stripes + 6, sy + 1.25 * px)
-        ctx.closePath()
-        ctx.fill()
-      }
-      ctx.fillStyle = 'rgba(0,0,0,0.2)'
-      ctx.fillRect(x, sy + 1.25 * px, bw, 8)
-      x += bw
-      i++
-    }
-    // Far pavement strip at the base
-    ctx.fillStyle = '#b8b4ac'
-    ctx.fillRect(0, ground - 0.35 * px, W, 0.35 * px)
-  })
-}
-
-/** Ground outside: near pavement, kerb, road, far pavement. 24 m wide × 9 m deep. */
-export function streetGroundTexture(): THREE.CanvasTexture {
-  const r = rng(5)
-  return paint(1024, 512, (ctx) => {
-    const m = 512 / 9 // px per metre (depth); v = 0 is the far side
-    const rows: Array<[number, number, string]> = [
-      [0, 1.8, '#c4bfb5'], // far pavement
-      [1.8, 2.0, '#8e8b85'], // far kerb
-      [2.0, 6.8, '#55585c'], // road
-      [6.8, 7.0, '#9a968f'], // near kerb
-      [7.0, 9, '#cdc8bd'], // near pavement
-    ]
-    for (const [a, b, c] of rows) {
-      ctx.fillStyle = c
-      ctx.fillRect(0, a * m, 1024, (b - a) * m)
-    }
-    // Paving joints
-    ctx.fillStyle = 'rgba(0,0,0,0.12)'
-    for (const [a, b] of [[0, 1.8], [7.0, 9]]) {
-      for (let y = a * m; y < b * m; y += 0.6 * m) ctx.fillRect(0, y, 1024, 1.5)
-      for (let xx = 0; xx < 1024; xx += 0.6 * (1024 / 24)) ctx.fillRect(xx, a * m, 1.5, (b - a) * m)
-    }
-    // Lane markings
-    ctx.fillStyle = '#f2efe6'
-    for (let xx = 0; xx < 1024; xx += 60) ctx.fillRect(xx, 4.35 * m, 32, 5)
-    for (let i = 0; i < 9000; i++) {
-      ctx.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.08)'
-      ctx.fillRect(r() * 1024, r() * 512, 2, 2)
-    }
-  })
-}
-
-/** Street trees and a lamp post on a transparent layer (24 m × 10 m). */
-export function streetTreesTexture(): THREE.CanvasTexture {
-  const r = rng(21)
-  const W = 2048
-  const H = 860
-  const px = W / 24
-  return paint(W, H, (ctx) => {
-    ctx.clearRect(0, 0, W, H)
-    const tree = (cx: number) => {
-      const base = H
-      ctx.fillStyle = '#5b4030'
-      ctx.beginPath()
-      ctx.moveTo(cx - 10, base)
-      ctx.lineTo(cx - 6, base - 2.6 * px)
-      ctx.lineTo(cx + 6, base - 2.6 * px)
-      ctx.lineTo(cx + 10, base)
-      ctx.fill()
-      const cy = base - 3.9 * px
-      for (let k = 0; k < 70; k++) {
-        const a = r() * Math.PI * 2
-        const d = Math.sqrt(r()) * 1.6 * px
-        const bx = cx + Math.cos(a) * d * 1.15
-        const by = cy + Math.sin(a) * d * 0.9
-        const rad = 0.35 * px + r() * 0.45 * px
-        const light = 30 + r() * 22 - (Math.sin(a) * d) / px * 4
-        ctx.fillStyle = `hsl(${100 + r() * 25}, ${35 + r() * 15}%, ${light}%)`
-        ctx.beginPath()
-        ctx.arc(bx, by, rad, 0, Math.PI * 2)
-        ctx.fill()
-      }
-    }
-    for (const cx of [2.5, 9.5, 16.5, 22.5]) tree(cx * px + (r() - 0.5) * 30)
-    // Lamp post
-    const lx = 13 * px
-    ctx.fillStyle = '#2b3038'
-    ctx.fillRect(lx - 5, H - 4.4 * px, 10, 4.4 * px)
-    ctx.fillRect(lx - 12, H - 0.4 * px, 24, 0.4 * px)
-    ctx.beginPath()
-    ctx.moveTo(lx - 28, H - 4.4 * px)
-    ctx.lineTo(lx + 28, H - 4.4 * px)
-    ctx.lineTo(lx + 16, H - 4.9 * px)
-    ctx.lineTo(lx - 16, H - 4.9 * px)
-    ctx.fill()
-    ctx.fillStyle = '#fff3d0'
-    ctx.fillRect(lx - 20, H - 4.42 * px, 40, 6)
   })
 }
 
@@ -621,5 +432,372 @@ export function boxLabelTexture(text: string): THREE.CanvasTexture {
     ctx.textAlign = 'center'
     ctx.font = 'bold 42px sans-serif'
     ctx.fillText(text, 128, 80)
+  })
+}
+
+// ── Street ──────────────────────────────────────────────────────
+
+/** Brick, one tile = 0.9 m square (4 bricks × 12 courses). Mostly neutral: tinted per building. */
+export function brickTexture(): THREE.CanvasTexture {
+  const r = rng(21)
+  const S = 512
+  const t = paint(S, S, (ctx) => {
+    ctx.fillStyle = '#d9d2c6'
+    ctx.fillRect(0, 0, S, S)
+    const rows = 12
+    const cols = 4
+    const bh = S / rows
+    const bw = S / cols
+    for (let y = 0; y < rows; y++) {
+      const off = (y % 2) * bw * 0.5
+      for (let x = -1; x < cols; x++) {
+        const l = 52 + r() * 22
+        ctx.fillStyle = `hsl(${12 + r() * 10},${30 + r() * 18}%,${l}%)`
+        ctx.fillRect(x * bw + off + 3, y * bh + 3, bw - 6, bh - 6)
+        for (let k = 0; k < 18; k++) {
+          ctx.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.08)'
+          ctx.fillRect(x * bw + off + 3 + r() * (bw - 10), y * bh + 3 + r() * (bh - 10), 3 + r() * 6, 2 + r() * 3)
+        }
+      }
+    }
+  })
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  return t
+}
+
+/** Render with subtle blotches, one tile = 2 m. */
+export function stuccoTexture(): THREE.CanvasTexture {
+  const r = rng(23)
+  const t = paint(256, 256, (ctx) => {
+    ctx.fillStyle = '#e9e4da'
+    ctx.fillRect(0, 0, 256, 256)
+    for (let i = 0; i < 120; i++) {
+      const x = r() * 256
+      const y = r() * 256
+      const rad = 10 + r() * 30
+      for (const [dx, dy] of [[0, 0], [256, 0], [-256, 0], [0, 256], [0, -256]]) {
+        const g = ctx.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, rad)
+        const a = 0.03 + r() * 0.03
+        g.addColorStop(0, r() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(120,100,80,${a})`)
+        g.addColorStop(1, 'rgba(0,0,0,0)')
+        ctx.fillStyle = g
+        ctx.fillRect(x + dx - rad, y + dy - rad, rad * 2, rad * 2)
+      }
+    }
+  })
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  return t
+}
+
+/** Paving slabs, one tile = 2.4 m (4 × 4 slabs). */
+export function pavingTexture(): THREE.CanvasTexture {
+  const r = rng(31)
+  const S = 512
+  const t = paint(S, S, (ctx) => {
+    ctx.fillStyle = '#8f8b84'
+    ctx.fillRect(0, 0, S, S)
+    const n = 4
+    const s = S / n
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++) {
+        const l = 70 + r() * 8
+        ctx.fillStyle = `hsl(${35 + r() * 10},${6 + r() * 5}%,${l}%)`
+        ctx.fillRect(x * s + 2, y * s + 2, s - 4, s - 4)
+        for (let k = 0; k < 60; k++) {
+          ctx.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.07)'
+          ctx.fillRect(x * s + 2 + r() * (s - 6), y * s + 2 + r() * (s - 6), 2, 2)
+        }
+      }
+  })
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  return t
+}
+
+/** Asphalt, one tile = 4 m. */
+export function asphaltTexture(): THREE.CanvasTexture {
+  const r = rng(37)
+  const S = 512
+  const t = paint(S, S, (ctx) => {
+    ctx.fillStyle = '#5d6064'
+    ctx.fillRect(0, 0, S, S)
+    for (let i = 0; i < 9000; i++) {
+      const v = 70 + Math.floor(r() * 50)
+      ctx.fillStyle = `rgba(${v},${v},${v + 3},0.35)`
+      ctx.fillRect(r() * S, r() * S, 1.5, 1.5)
+    }
+    for (let i = 0; i < 16; i++) {
+      const x = r() * S
+      const y = r() * S
+      const rad = 30 + r() * 60
+      for (const [dx, dy] of [[0, 0], [S, 0], [-S, 0], [0, S], [0, -S]]) {
+        const g = ctx.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, rad)
+        g.addColorStop(0, 'rgba(40,42,46,0.12)')
+        g.addColorStop(1, 'rgba(40,42,46,0)')
+        ctx.fillStyle = g
+        ctx.fillRect(x + dx - rad, y + dy - rad, rad * 2, rad * 2)
+      }
+    }
+  })
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  return t
+}
+
+/**
+ * Upper-floor window panes: four variants side by side (u 0–¼, ¼–½, …):
+ * plain reflection, net curtains, a half-drawn blind, curtains to the sides.
+ */
+export function windowGlassTexture(): THREE.CanvasTexture {
+  const r = rng(41)
+  const W = 128
+  const H = 256
+  return paint(W * 4, H, (ctx) => {
+    for (let v = 0; v < 4; v++) {
+      const x = v * W
+      const g = ctx.createLinearGradient(0, 0, 0, H)
+      g.addColorStop(0, '#a9bfd2')
+      g.addColorStop(0.35, '#6b7f92')
+      g.addColorStop(1, '#2d3742')
+      ctx.fillStyle = g
+      ctx.fillRect(x, 0, W, H)
+      if (v === 1) {
+        ctx.fillStyle = 'rgba(240,236,226,0.72)'
+        ctx.fillRect(x, H * 0.45, W, H * 0.55)
+        for (let k = 0; k < W; k += 6) {
+          ctx.fillStyle = 'rgba(255,255,255,0.18)'
+          ctx.fillRect(x + k, H * 0.45, 2, H * 0.55)
+        }
+      } else if (v === 2) {
+        ctx.fillStyle = '#e8dcc2'
+        ctx.fillRect(x, 0, W, H * 0.4)
+        ctx.fillStyle = 'rgba(0,0,0,0.12)'
+        ctx.fillRect(x, H * 0.4 - 4, W, 4)
+      } else if (v === 3) {
+        const c = ['#c4675a', '#5e7fa6', '#d8b45f'][Math.floor(r() * 3)]
+        ctx.fillStyle = c
+        ctx.fillRect(x, 0, W * 0.22, H)
+        ctx.fillRect(x + W * 0.78, 0, W * 0.22, H)
+        ctx.fillStyle = 'rgba(0,0,0,0.15)'
+        for (const fx of [0.05, 0.13, 0.83, 0.92]) ctx.fillRect(x + W * fx, 0, 3, H)
+      }
+      // Diagonal sky glint across every variant.
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(x, 0, W, H)
+      ctx.clip()
+      ctx.fillStyle = 'rgba(255,255,255,0.16)'
+      ctx.beginPath()
+      ctx.moveTo(x + W * 0.15, 0)
+      ctx.lineTo(x + W * 0.55, 0)
+      ctx.lineTo(x + W * 0.05, H * 0.75)
+      ctx.lineTo(x - W * 0.35, H * 0.75)
+      ctx.fill()
+      ctx.restore()
+    }
+  })
+}
+
+/**
+ * A shop window: a warm interior and a glint on the glass. `kind`:
+ * 0 shelves of stock, 1 bakery counter, 2 florist, 3 café.
+ */
+export function shopGlassTexture(kind: number): THREE.CanvasTexture {
+  const r = rng(100 + kind)
+  const W = 512
+  const H = 256
+  return paint(W, H, (ctx) => {
+    const g = ctx.createLinearGradient(0, 0, 0, H)
+    const warm = kind === 2 ? ['#3f463a', '#5e6a52', '#323a2e'] : ['#4a3f36', '#6b5847', '#3a312b']
+    g.addColorStop(0, warm[0])
+    g.addColorStop(0.5, warm[1])
+    g.addColorStop(1, warm[2])
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, W, H)
+    // Ceiling lights inside
+    for (let x = 40; x < W; x += 110) {
+      const lg = ctx.createRadialGradient(x, 10, 0, x, 10, 70)
+      lg.addColorStop(0, 'rgba(255,226,170,0.6)')
+      lg.addColorStop(1, 'rgba(255,226,170,0)')
+      ctx.fillStyle = lg
+      ctx.fillRect(x - 70, 0, 140, 90)
+    }
+    const palette = ['#e07a5f', '#f2c14e', '#81b29a', '#3d5a80', '#f4f1de', '#c97b84', '#9c6644']
+    if (kind === 0) {
+      for (const sy of [0.36, 0.56, 0.76]) {
+        ctx.fillStyle = 'rgba(30,22,16,0.7)'
+        ctx.fillRect(0, H * sy, W, 5)
+        let x = 6
+        while (x < W - 10) {
+          const w = 8 + r() * 22
+          const h = 14 + r() * 30
+          ctx.fillStyle = palette[Math.floor(r() * palette.length)]
+          ctx.globalAlpha = 0.75
+          ctx.fillRect(x, H * sy - h, w, h)
+          ctx.globalAlpha = 1
+          x += w + 2 + r() * 10
+        }
+      }
+      ctx.fillStyle = 'rgba(40,30,22,0.85)'
+      ctx.fillRect(W * 0.2, H * 0.86, W * 0.6, H * 0.14)
+    } else if (kind === 1) {
+      // Bread on tiered shelves, a glass counter of cakes.
+      for (const sy of [0.3, 0.48]) {
+        ctx.fillStyle = 'rgba(60,40,24,0.8)'
+        ctx.fillRect(0, H * sy, W, 6)
+        for (let x = 14; x < W - 20; x += 26 + r() * 10) {
+          ctx.fillStyle = ['#c98a4b', '#b5733a', '#dca563', '#a8652f'][Math.floor(r() * 4)]
+          ctx.beginPath()
+          ctx.ellipse(x, H * sy - 9, 12 + r() * 4, 8 + r() * 3, 0, Math.PI, 0)
+          ctx.fill()
+        }
+      }
+      ctx.fillStyle = 'rgba(235,225,205,0.85)'
+      ctx.fillRect(0, H * 0.66, W, H * 0.34)
+      ctx.fillStyle = 'rgba(200,215,225,0.35)'
+      ctx.fillRect(0, H * 0.6, W, H * 0.08)
+      for (let x = 20; x < W - 20; x += 40) {
+        ctx.fillStyle = ['#f4d6d0', '#e9b44c', '#f7efe2', '#c97b84'][Math.floor(r() * 4)]
+        ctx.fillRect(x, H * 0.7, 28, 16)
+        ctx.fillStyle = 'rgba(255,255,255,0.6)'
+        ctx.fillRect(x, H * 0.7, 28, 4)
+      }
+    } else if (kind === 2) {
+      // Buckets of flowers and leafy plants.
+      for (let i = 0; i < 26; i++) {
+        const x = r() * W
+        const y = H * (0.45 + r() * 0.4)
+        const rad = 16 + r() * 26
+        ctx.fillStyle = ['#4f7f45', '#3f6b3a', '#6e9a52'][Math.floor(r() * 3)]
+        ctx.beginPath()
+        ctx.arc(x, y, rad, 0, Math.PI * 2)
+        ctx.fill()
+        for (let k = 0; k < 6; k++) {
+          ctx.fillStyle = ['#f2c14e', '#e5484d', '#f4f1ea', '#c97b84', '#b48ad6'][Math.floor(r() * 5)]
+          ctx.beginPath()
+          ctx.arc(x + (r() - 0.5) * rad * 1.4, y + (r() - 0.6) * rad, 3 + r() * 4, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+      for (let x = 30; x < W; x += 90) {
+        ctx.fillStyle = 'rgba(150,160,170,0.9)'
+        ctx.fillRect(x, H * 0.82, 44, H * 0.18)
+      }
+    } else {
+      // Café: pendant lamps, a counter at the back, tables and chairs.
+      ctx.fillStyle = 'rgba(40,28,20,0.7)'
+      ctx.fillRect(0, H * 0.52, W, H * 0.2)
+      for (let x = 60; x < W; x += 140) {
+        ctx.fillStyle = 'rgba(20,16,12,0.8)'
+        ctx.fillRect(x, 0, 2, 50)
+        ctx.fillStyle = '#e9b44c'
+        ctx.beginPath()
+        ctx.moveTo(x - 16, 64)
+        ctx.lineTo(x + 18, 64)
+        ctx.lineTo(x + 1, 46)
+        ctx.fill()
+        const lg = ctx.createRadialGradient(x, 70, 0, x, 70, 40)
+        lg.addColorStop(0, 'rgba(255,220,150,0.7)')
+        lg.addColorStop(1, 'rgba(255,220,150,0)')
+        ctx.fillStyle = lg
+        ctx.fillRect(x - 40, 60, 80, 60)
+      }
+      for (let x = 50; x < W; x += 130) {
+        ctx.fillStyle = 'rgba(30,22,16,0.85)'
+        ctx.fillRect(x - 30, H * 0.74, 60, 6)
+        ctx.fillRect(x - 2, H * 0.74, 4, H * 0.22)
+        ctx.fillStyle = '#f4f1ea'
+        ctx.fillRect(x - 8, H * 0.7, 9, 10)
+        for (const s of [-1, 1]) {
+          ctx.fillStyle = 'rgba(30,22,16,0.8)'
+          ctx.fillRect(x + s * 44 - 10, H * 0.8, 20, 4)
+          ctx.fillRect(x + s * 44 + s * 8, H * 0.66, 3, H * 0.3)
+        }
+      }
+    }
+  // Reflection
+    const rg = ctx.createLinearGradient(0, 0, 0, H)
+    rg.addColorStop(0, 'rgba(190,210,228,0.35)')
+    rg.addColorStop(0.4, 'rgba(190,210,228,0.08)')
+    rg.addColorStop(1, 'rgba(190,210,228,0.02)')
+    ctx.fillStyle = rg
+    ctx.fillRect(0, 0, W, H)
+    ctx.fillStyle = 'rgba(255,255,255,0.12)'
+    for (const sx of [0.1, 0.55]) {
+      ctx.beginPath()
+      ctx.moveTo(W * sx, 0)
+      ctx.lineTo(W * (sx + 0.12), 0)
+      ctx.lineTo(W * (sx - 0.05), H)
+      ctx.lineTo(W * (sx - 0.17), H)
+      ctx.fill()
+    }
+  })
+}
+
+/** Awning canvas: alternating stripes, one tile = one stripe pair across. */
+export function awningTexture(a: string, b: string): THREE.CanvasTexture {
+  const t = paint(64, 64, (ctx) => {
+    ctx.fillStyle = a
+    ctx.fillRect(0, 0, 64, 64)
+    ctx.fillStyle = b
+    ctx.fillRect(32, 0, 32, 64)
+    const g = ctx.createLinearGradient(0, 0, 0, 64)
+    g.addColorStop(0, 'rgba(0,0,0,0.12)')
+    g.addColorStop(1, 'rgba(255,255,255,0.05)')
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, 64, 64)
+  })
+  t.wrapS = THREE.RepeatWrapping
+  return t
+}
+
+/** Painted fascia board with a shop name. */
+export function shopNameTexture(name: string, bg: string, fg: string): THREE.CanvasTexture {
+  return paint(1024, 160, (ctx) => {
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, 1024, 160)
+    ctx.strokeStyle = fg
+    ctx.globalAlpha = 0.5
+    ctx.lineWidth = 4
+    ctx.strokeRect(14, 14, 996, 132)
+    ctx.globalAlpha = 1
+    ctx.fillStyle = fg
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.font = 'bold 84px Georgia, "Times New Roman", serif'
+    ctx.fillText(name, 512, 84)
+  })
+}
+
+/** Two-sided "OPEN" sign that hangs inside the shop door. */
+export function openSignTexture(): THREE.CanvasTexture {
+  return paint(256, 112, (ctx) => {
+    ctx.fillStyle = '#e5484d'
+    ctx.beginPath()
+    ctx.roundRect(0, 0, 256, 112, 18)
+    ctx.fill()
+    ctx.strokeStyle = '#fff3e6'
+    ctx.lineWidth = 5
+    ctx.beginPath()
+    ctx.roundRect(10, 10, 236, 92, 12)
+    ctx.stroke()
+    ctx.fillStyle = '#fff3e6'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.font = 'bold 60px sans-serif'
+    ctx.fillText('OPEN', 128, 60)
+  })
+}
+
+/** Multimeter LCD reading. */
+export function lcdTexture(): THREE.CanvasTexture {
+  return paint(256, 128, (ctx) => {
+    ctx.fillStyle = '#b8cba0'
+    ctx.fillRect(0, 0, 256, 128)
+    ctx.fillStyle = '#1f2a1c'
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+    ctx.font = 'bold 76px "Courier New", monospace'
+    ctx.fillText('3.02', 220, 66)
+    ctx.font = 'bold 22px sans-serif'
+    ctx.fillText('V DC', 236, 112)
   })
 }

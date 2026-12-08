@@ -30,12 +30,15 @@ function rng(seed: number): () => number {
 export function makeWoodTexture(): THREE.CanvasTexture {
   const [c, ctx] = canvas(1024, 1024)
   const rand = rng(7)
-  const grad = ctx.createLinearGradient(0, 0, 1024, 0)
-  grad.addColorStop(0, '#c49a66')
-  grad.addColorStop(0.5, '#d6ae7b')
-  grad.addColorStop(1, '#bf9160')
-  ctx.fillStyle = grad
+  // Everything here repeats across the tile edges so the desk shows no seam.
+  ctx.fillStyle = '#cda270'
   ctx.fillRect(0, 0, 1024, 1024)
+  const tau = Math.PI * 2
+  for (let x = 0; x < 1024; x += 4) {
+    const t = Math.sin((x / 1024) * tau * 2 + 0.7) * 0.6 + Math.sin((x / 1024) * tau * 3 + 2.1) * 0.4
+    ctx.fillStyle = t > 0 ? `rgba(240, 205, 160, ${t * 0.09})` : `rgba(120, 76, 36, ${-t * 0.09})`
+    ctx.fillRect(x, 0, 4, 1024)
+  }
 
   // Plank seams
   ctx.fillStyle = 'rgba(80, 48, 20, 0.25)'
@@ -47,7 +50,7 @@ export function makeWoodTexture(): THREE.CanvasTexture {
     ctx.lineWidth = 0.8 + rand() * 3
     ctx.beginPath()
     ctx.moveTo(0, y)
-    const f = 0.004 + rand() * 0.01
+    const f = (tau * (1 + Math.floor(rand() * 5))) / 1024
     const a = 2 + rand() * 6
     for (let x = 0; x <= 1024; x += 8) {
       ctx.lineTo(x, y + Math.sin(x * f + i) * a)

@@ -11,17 +11,17 @@ import {
   resistorChartTexture,
   rugTexture,
   shopSignTexture,
-  streetBackdropTexture,
-  streetGroundTexture,
-  streetTreesTexture,
   whiteboardTexture,
 } from './shopTextures.ts'
+import { buildDeskChair, buildOpenSign, buildPegboardTools, buildPothos, buildSucculent } from './Props.ts'
+import { buildStreet } from './Street.ts'
 
 /**
  * The workshop around the desk: plank floor and rug, plaster walls with a
- * wainscot, two deep-set windows onto a painted street (with parallax
- * layers, roller blinds and radiators), a door, shelving, a reading nook,
- * a desk chair, a pegboard of tools, posters, a whiteboard and a clock.
+ * wainscot, two deep-set windows (roller blinds, radiators) onto a 3D
+ * street (Street.ts), a door, shelving with a trailing plant, a reading
+ * nook, a desk chair and a pegboard of tools (Props.ts), posters, a
+ * whiteboard and a clock.
  *
  * Room extents (m): x −3.3…4.3, z −0.95…3.6, ceiling 2.9. The front wall
  * (with the windows) is the only wall that casts sun shadows, so daylight
@@ -102,12 +102,11 @@ export function buildShop(): Shop {
   const skirtMat = std(0x7a5b40, 0.6)
   const wood = new THREE.MeshStandardMaterial({ map: makeWoodTexture(), roughness: 0.55 })
   const darkMetal = std(0x2f343c, 0.45, 0.6)
-  const steel = std(0xc9cfd6, 0.3, 1)
   const brass = std(0xd4a94a, 0.3, 1)
 
   // ── Floor, rug, ceiling ──────────────────────────────────────
   const planks = plankTexture()
-  planks.repeat.set(W / 1.2, D / 1.2)
+  planks.repeat.set(W / 2.4, D / 2.4)
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(W, D),
     new THREE.MeshStandardMaterial({ map: planks, roughness: 0.48, envMapIntensity: 0.7 }),
@@ -203,7 +202,7 @@ export function buildShop(): Shop {
   }
 
   buildWindows(add, box, cyl, trim, wood, darkMetal)
-  buildStreet(add)
+  root.add(buildStreet(z1 + T))
   buildDoor(add, box, trim, brass, x1, doorZ, doorW, doorH)
 
   // ── Back wall: sign, pegboard of tools, posters, notice board ──
@@ -221,7 +220,7 @@ export function buildShop(): Shop {
   for (const [w, hh, x, y] of [[2.36, 0.04, 0, 2.07], [2.36, 0.04, 0, 0.93], [0.04, 1.18, -1.17, 1.5], [0.04, 1.18, 1.17, 1.5]]) {
     box(w, hh, 0.04, wood, x, y, z0 + 0.03)
   }
-  buildPegboardTools(add, box, cyl, z0 + 0.045, darkMetal, steel)
+  root.add(buildPegboardTools(z0 + 0.036))
 
   const poster = (tex: THREE.Texture, x: number, y: number) => {
     const p = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.7), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 }))
@@ -308,7 +307,7 @@ export function buildShop(): Shop {
   add(tape, true)
 
   // ── Desk chair ────────────────────────────────────────────────
-  const chair = buildChair(add, box, cyl, darkMetal)
+  const chair = buildDeskChair()
   chair.position.set(0.1, 0, 0.82)
   chair.rotation.y = 0.18
   root.add(chair)
@@ -470,17 +469,9 @@ function buildWindows(add: AddFn, box: BoxFn, cyl: CylFn, trim: Mat, wood: Mat, 
 
   // A little succulent and a jar on the left sill, a stack of books on the right.
   const [l0, l1] = WINDOWS[0]
-  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.07, 18), std(0xd9774b, 0.8))
-  pot.position.set(l0 + (l1 - l0) * 0.28, WIN_Y0 + 0.035, z1 - 0.04)
-  add(pot, true)
-  const succ = std(0x6aa36f, 0.6)
-  for (let i = 0; i < 7; i++) {
-    const a = (i / 7) * Math.PI * 2
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.025, 10, 8).scale(0.6, 1.4, 0.6), succ)
-    leaf.position.set(pot.position.x + Math.cos(a) * 0.02, WIN_Y0 + 0.09, z1 - 0.04 + Math.sin(a) * 0.02)
-    leaf.rotation.set(Math.sin(a) * 0.6, 0, -Math.cos(a) * 0.6)
-    add(leaf, true)
-  }
+  const succulent = buildSucculent()
+  succulent.position.set(l0 + (l1 - l0) * 0.28, WIN_Y0, z1 - 0.04)
+  add(succulent, true)
   const jar = new THREE.Mesh(
     new THREE.CylinderGeometry(0.035, 0.035, 0.1, 18),
     new THREE.MeshPhysicalMaterial({ color: 0xdfeee8, roughness: 0.1, transparent: true, opacity: 0.45 }),
@@ -495,38 +486,6 @@ function buildWindows(add: AddFn, box: BoxFn, cyl: CylFn, trim: Mat, wood: Mat, 
   })
 }
 
-function buildStreet(add: AddFn): void {
-  const { z1 } = ROOM
-  const lvl = -0.15
-  const out = (tex: THREE.Texture, opts: THREE.MeshBasicMaterialParameters = {}) => {
-    const m = new THREE.MeshBasicMaterial({ map: tex, ...opts })
-    m.color.setScalar(1.12)
-    return m
-  }
-  const groundTex = streetGroundTexture()
-  groundTex.flipY = false
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(24, 9.2), out(groundTex))
-  ground.rotation.x = -Math.PI / 2
-  ground.position.set(0.5, lvl, z1 + 0.14 + 4.6)
-  add(ground)
-
-  const facade = new THREE.Mesh(new THREE.PlaneGeometry(24, 12), out(streetBackdropTexture()))
-  facade.rotation.y = Math.PI
-  facade.position.set(0.5, lvl + 6, z1 + 9.34)
-  facade.scale.set(1.25, 1, 1)
-  add(facade)
-
-  // Trees and a lamp post on the near pavement.
-  const trees = new THREE.Mesh(
-    new THREE.PlaneGeometry(24, 10),
-    out(streetTreesTexture(), { transparent: true, alphaTest: 0.5, side: THREE.DoubleSide }),
-  )
-  trees.rotation.y = Math.PI
-  trees.position.set(0.5, lvl + 5, z1 + 1.7)
-  trees.userData.noAO = true
-  add(trees)
-}
-
 function buildDoor(add: AddFn, box: BoxFn, trim: Mat, brass: Mat, x1: number, z: number, w: number, hh: number): void {
   const doorMat = std(0x2a8c80, 0.5)
   const panelMat = std(0x247a70, 0.55)
@@ -535,7 +494,8 @@ function buildDoor(add: AddFn, box: BoxFn, trim: Mat, brass: Mat, x1: number, z:
   for (const [py, ph] of [[0.55, 0.7], [1.5, 0.75]]) box(0.012, ph, w - 0.3, panelMat, -0.026, py, 0, false, leaf)
   const glassPanel = new THREE.Mesh(
     new THREE.PlaneGeometry(w - 0.36, 0.5),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(1.3, 1.35, 1.4) }),
+    // Frosted daylight: bright, but below the bloom threshold.
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.92, 0.95, 1.0) }),
   )
   glassPanel.position.set(-0.033, 1.6, 0)
   glassPanel.rotation.y = -Math.PI / 2
@@ -555,139 +515,13 @@ function buildDoor(add: AddFn, box: BoxFn, trim: Mat, brass: Mat, x1: number, z:
   const mat = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.012, 0.85), std(0x6b4f3a, 0.95))
   mat.position.set(x1 - 0.4, 0.006, z)
   add(mat)
-  // "Open" sign hanging on the door
-  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.1, 0.24), std(0xe5484d, 0.5))
-  sign.position.set(x1 - 0.06, 1.42, z)
+  // "Open" sign hung from a suction cup on the door glass, facing the room.
+  const sign = buildOpenSign()
+  sign.position.set(x1 - 0.076, 1.8, z)
+  sign.rotation.y = Math.PI
   add(sign, true)
 }
 
-function buildPegboardTools(add: AddFn, box: BoxFn, cyl: CylFn, z: number, darkMetal: Mat, steel: Mat): void {
-  const hook = (x: number, y: number) => {
-    const m = cyl(0.003, 0.003, 0.04, steel, x, y, z + 0.02, false, 6)
-    m.rotation.x = Math.PI / 2
-  }
-  // Screwdrivers
-  const handleCols = [0xe5484d, 0xf2c14e, 0x2a9d8f, 0x3d5a80, 0xe07a5f]
-  handleCols.forEach((c, i) => {
-    const x = -0.95 + i * 0.07
-    hook(x, 1.85)
-    cyl(0.013, 0.011, 0.1, std(c, 0.3), x, 1.8, z + 0.035)
-    cyl(0.0035, 0.0035, 0.12 - i * 0.01, steel, x, 1.69 - i * 0.005, z + 0.035, true, 8)
-  })
-  // Pliers (two crossed handles + jaws)
-  const pliers = (x: number, color: number, spread: number) => {
-    const g = new THREE.Group()
-    for (const s of [-1, 1]) {
-      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.13, 0.012), std(color, 0.4))
-      handle.position.set(s * 0.018, -0.07, 0)
-      handle.rotation.z = s * spread
-      g.add(handle)
-      const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.06, 0.01), steel)
-      jaw.position.set(s * 0.004, 0.03, 0)
-      jaw.rotation.z = -s * 0.08
-      g.add(jaw)
-    }
-    const pivot = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.016, 12), steel)
-    pivot.rotation.x = Math.PI / 2
-    g.add(pivot)
-    g.position.set(x, 1.62, z + 0.03)
-    hook(x, 1.68)
-    add(g, true)
-  }
-  pliers(-0.52, 0xe5484d, 0.18)
-  pliers(-0.4, 0x3d5a80, 0.12)
-  // Wire spools on a dowel
-  const dowel = cyl(0.006, 0.006, 0.5, wood(), 0.1, 1.82, z + 0.06, false, 8)
-  dowel.rotation.z = Math.PI / 2
-  for (const dx of [-0.25, 0.25]) box(0.012, 0.04, 0.06, darkMetal, 0.1 + dx, 1.82, z + 0.03)
-  ;[0xe5484d, 0x1d1f24, 0xf2c14e, 0x2f7bff, 0x35a96a].forEach((c, i) => {
-    const x = -0.09 + i * 0.095
-    const spool = cyl(0.035, 0.035, 0.05, std(c, 0.45), x, 1.82, z + 0.06, true, 20)
-    spool.rotation.z = Math.PI / 2
-    for (const s of [-1, 1]) {
-      const flange = cyl(0.045, 0.045, 0.006, std(0x2b3038, 0.5), x + s * 0.028, 1.82, z + 0.06, true, 20)
-      flange.rotation.z = Math.PI / 2
-    }
-    // A loose tail of wire
-    const tail = new THREE.Mesh(
-      new THREE.TubeGeometry(
-        new THREE.CatmullRomCurve3([
-          new THREE.Vector3(x, 1.79, z + 0.09),
-          new THREE.Vector3(x + 0.01, 1.72, z + 0.08),
-          new THREE.Vector3(x - 0.01, 1.66 - i * 0.01, z + 0.07),
-        ]),
-        12,
-        0.0025,
-        6,
-      ),
-      std(c, 0.45),
-    )
-    add(tail)
-  })
-  // Multimeter
-  const mm = new THREE.Group()
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.16, 0.035), std(0xf2c14e, 0.5))
-  mm.add(body)
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.065, 0.035), new THREE.MeshBasicMaterial({ color: 0xbfd8a8 }))
-  screen.position.set(0, 0.045, 0.0181)
-  mm.add(screen)
-  const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.01, 20), std(0x2b3038, 0.5))
-  dial.rotation.x = Math.PI / 2
-  dial.position.set(0, -0.02, 0.02)
-  mm.add(dial)
-  mm.position.set(0.62, 1.55, z + 0.03)
-  mm.rotation.z = 0.05
-  add(mm, true)
-  hook(0.62, 1.65)
-  // Probe leads
-  for (const [c, dx] of [[0xe5484d, -0.015], [0x1d1f24, 0.015]] as const) {
-    const lead = new THREE.Mesh(
-      new THREE.TubeGeometry(
-        new THREE.CatmullRomCurve3([
-          new THREE.Vector3(0.62 + dx, 1.47, z + 0.04),
-          new THREE.Vector3(0.66 + dx * 3, 1.3, z + 0.05),
-          new THREE.Vector3(0.74 + dx, 1.25, z + 0.04),
-          new THREE.Vector3(0.78 + dx, 1.4, z + 0.035),
-        ]),
-        20,
-        0.003,
-        6,
-      ),
-      std(c, 0.5),
-    )
-    add(lead)
-  }
-  // Scissors
-  const sc = new THREE.Group()
-  for (const s of [-1, 1]) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.005, 8, 16), std(0x2a9d8f, 0.4))
-    ring.position.set(s * 0.02, -0.05, 0)
-    sc.add(ring)
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.09, 0.003), steel)
-    blade.position.set(s * 0.004, 0.02, 0)
-    blade.rotation.z = s * 0.12
-    sc.add(blade)
-  }
-  sc.position.set(0.9, 1.68, z + 0.025)
-  add(sc, true)
-  hook(0.9, 1.76)
-  // Small shelf of part jars along the bottom of the pegboard
-  box(1.1, 0.02, 0.1, wood(), -0.45, 1.1, z + 0.05, true)
-  ;[0xe5484d, 0xf2c14e, 0x2f7bff, 0x35a96a, 0xd8c093, 0xe07a5f, 0x9aa1ad].forEach((c, i) => {
-    const jx = -0.92 + i * 0.15
-    const jar = cyl(0.03, 0.03, 0.08, new THREE.MeshPhysicalMaterial({ color: 0xf4f8fb, roughness: 0.08, transparent: true, opacity: 0.35 }), jx, 1.15, z + 0.05, false, 16)
-    jar.userData.noAO = true
-    cyl(0.026, 0.026, 0.045, std(c, 0.6), jx, 1.135, z + 0.05, false, 12)
-    cyl(0.032, 0.032, 0.012, std(0x2b3038, 0.4), jx, 1.196, z + 0.05, true, 16)
-  })
-  // Hand-written "parts" label strip
-  box(1.0, 0.02, 0.004, std(0xfbf7ee, 0.8), -0.45, 1.085, z + 0.1)
-}
-
-let woodMat: THREE.MeshStandardMaterial | null = null
-function wood(): THREE.MeshStandardMaterial {
-  return (woodMat ??= new THREE.MeshStandardMaterial({ map: makeWoodTexture(), roughness: 0.55 }))
-}
 
 function buildShelving(add: AddFn, box: BoxFn, wood: Mat, metal: Mat, x: number, z: number): void {
   for (const s of [-1, 1]) for (const t of [-1, 1]) box(0.03, 2.1, 0.03, metal, x + t * 0.19, 1.05, z + s * 0.58, true)
@@ -699,17 +533,9 @@ function buildShelving(add: AddFn, box: BoxFn, wood: Mat, metal: Mat, x: number,
     box(0.42, 0.025, 1.2, wood, x, y, z, true)
     if (i === 4) {
       // Top shelf: a trailing plant and a radio.
-      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.065, 0.12, 18), std(0xf6f1e7, 0.6))
-      pot.position.set(x, y + 0.07, z - 0.35)
-      add(pot, true)
-      const leaf = std(0x4f9a55, 0.6)
-      for (let k = 0; k < 14; k++) {
-        const a = (k / 14) * Math.PI * 2
-        const vine = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6).scale(1, 0.5, 1), leaf)
-        const drop = (k % 4) * 0.08
-        vine.position.set(x + Math.cos(a) * 0.09 + 0.02, y + 0.1 - drop, z - 0.35 + Math.sin(a) * 0.09)
-        add(vine, true)
-      }
+      const plant = buildPothos(0.21, 0.6)
+      plant.position.set(x, y + 0.0125, z - 0.35)
+      add(plant, true)
       box(0.2, 0.12, 0.3, std(0xe07a5f, 0.5), x, y + 0.075, z + 0.3, true)
       continue
     }
@@ -775,54 +601,4 @@ function buildReadingNook(add: AddFn, box: BoxFn, cyl: CylFn, wood: Mat, metal: 
   const light = new THREE.PointLight(0xffc98a, 1.4, 3.2, 2)
   light.position.set(x0 + 0.3, 1.5, 1.25)
   return light
-}
-
-function buildChair(add: AddFn, box: BoxFn, cyl: CylFn, metal: Mat): THREE.Group {
-  const g = new THREE.Group()
-  const seatMat = std(0x30363f, 0.8)
-  const accent = std(0xff6b4a, 0.6)
-  // Star base with casters
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.03, 0.045), metal)
-    leg.position.set(Math.cos(a) * 0.15, 0.07, Math.sin(a) * 0.15)
-    leg.rotation.y = -a
-    g.add(leg)
-    const wheel = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 8), std(0x15181c, 0.5))
-    wheel.position.set(Math.cos(a) * 0.29, 0.03, Math.sin(a) * 0.29)
-    g.add(wheel)
-  }
-  cyl(0.025, 0.025, 0.32, metal, 0, 0.25, 0, true, 12, g)
-  cyl(0.04, 0.04, 0.1, std(0x15181c, 0.5), 0, 0.12, 0, true, 12, g)
-  // Seat
-  const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.23, 0.08, 32).scale(1, 1, 0.95), seatMat)
-  seat.position.y = 0.46
-  g.add(seat)
-  const piping = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.008, 6, 40), accent)
-  piping.rotation.x = Math.PI / 2
-  piping.position.y = 0.5
-  g.add(piping)
-  // Back (faces the desk: the chair's front is −z)
-  box(0.04, 0.32, 0.04, metal, 0, 0.62, 0.22, true, g)
-  const back = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 0.06), seatMat)
-  back.position.set(0, 0.86, 0.25)
-  back.rotation.x = -0.12
-  g.add(back)
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.03, 0.062), accent)
-  stripe.position.set(0, 0.97, 0.236)
-  stripe.rotation.x = -0.12
-  g.add(stripe)
-  // Armrests
-  for (const s of [-1, 1]) {
-    box(0.025, 0.18, 0.025, metal, s * 0.24, 0.57, 0.05, true, g)
-    box(0.05, 0.025, 0.22, std(0x15181c, 0.6), s * 0.24, 0.67, 0.02, true, g)
-  }
-  g.traverse((o) => {
-    if (o instanceof THREE.Mesh) {
-      o.castShadow = true
-      o.receiveShadow = true
-    }
-  })
-  void add
-  return g
 }

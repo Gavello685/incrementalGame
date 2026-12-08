@@ -10,6 +10,8 @@ import { createOrganizer } from './Organizer.ts'
 import { ProductionLineView, type LineLevels } from './ProductionLineView.ts'
 import { cachedGeo, cachedMat } from './PartMeshes.ts'
 import { makeWoodTexture } from './textures.ts'
+import { buildLampShade } from './Props.ts'
+import { STREET_FOG } from './Street.ts'
 import { buildShop, type Shop } from './Shop.ts'
 import { PostFX, type Quality } from './PostFX.ts'
 import { BOARD_THICK, DESK_DEPTH, DESK_HEIGHT, DESK_WIDTH } from './Scale.ts'
@@ -50,9 +52,11 @@ export class WorkbenchScene {
 
   constructor(host: HTMLElement) {
     this.host = host
-    this.scene.background = new THREE.Color(0x2a2f38)
+    this.scene.background = new THREE.Color(STREET_FOG.color)
+    // Fog only reaches the street: it starts well beyond the far wall.
+    this.scene.fog = new THREE.Fog(STREET_FOG.color, STREET_FOG.near, STREET_FOG.far)
 
-    this.camera = new THREE.PerspectiveCamera(60, 1, 0.01, 40)
+    this.camera = new THREE.PerspectiveCamera(60, 1, 0.01, 160)
     this.renderer = new THREE.WebGLRenderer({ antialias: true })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     this.renderer.shadowMap.enabled = true
@@ -236,23 +240,15 @@ export class WorkbenchScene {
     }
     arm(pivot, elbow)
     arm(elbow, headPos)
-    const shade = new THREE.Mesh(
-      new THREE.ConeGeometry(0.065, 0.09, 28, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0xff6b4a, roughness: 0.4, side: THREE.DoubleSide }),
-    )
+    // Bell shade with its open end aimed at the mat.
+    const aim = MAT_POS.clone().sub(headPos).normalize()
+    const shade = buildLampShade(0xff6b4a)
     shade.position.copy(headPos)
-    shade.lookAt(MAT_POS)
-    shade.rotateX(Math.PI / 2)
+    shade.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), aim)
     this.scene.add(shade)
-    const bulb = new THREE.Mesh(
-      new THREE.SphereGeometry(0.022, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xfff4d6, toneMapped: false }),
-    )
-    bulb.position.copy(headPos).lerp(MAT_POS, 0.03)
-    this.scene.add(bulb)
 
     const spot = new THREE.SpotLight(0xffe2b8, 2.4, 2.5, Math.PI / 6, 0.6, 1.2)
-    spot.position.copy(headPos).lerp(MAT_POS, 0.08)
+    spot.position.copy(headPos).addScaledVector(aim, 0.06)
     spot.target.position.copy(MAT_POS)
     spot.castShadow = true
     spot.shadow.mapSize.set(2048, 2048)
