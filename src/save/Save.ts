@@ -1,16 +1,6 @@
-import {
-  createBoard,
-  deserializeBoard,
-  serializeBoard,
-  type BoardState,
-  type SerializedBoard,
-} from '../game/Board.ts'
+import type { SerializedBoard } from '../game/Board.ts'
 import { createProgress, type GameProgress } from '../game/Economy.ts'
-import {
-  resetOrderSeq,
-  TEMPLATE_BY_ID,
-  type ActiveOrder,
-} from '../game/Orders.ts'
+import { resetOrderSeq, type ActiveOrder } from '../game/Orders.ts'
 import {
   createProductionState,
   STAGES,
@@ -18,34 +8,36 @@ import {
   type ProductionState,
 } from '../game/Production.ts'
 
-const SAVE_KEY = 'blinky-bench-v2'
+const SAVE_KEY = 'blinky-bench-v3'
+const V2_KEY = 'blinky-bench-v2'
 const LEGACY_KEY = 'pcb-workbench-v1'
 
 export interface SaveData {
-  version: 2
+  version: 3
   progress: GameProgress
-  board: SerializedBoard
+  /** Orders carry their own spec and work-in-progress board. */
   orders: ActiveOrder[]
   activeOrderId: string | null
   blueprints: Record<string, Blueprint>
   production: Pick<ProductionState, 'selected' | 'running' | 'scrapped' | 'earned'>
+  /** Recently offered product keys (to keep the job board varied). */
+  recent: string[]
   savedAt: number
 }
 
 export interface GameSnapshot {
   progress: GameProgress
-  board: BoardState
   orders: ActiveOrder[]
   activeOrderId: string | null
   blueprints: Record<string, Blueprint>
   production: ProductionState
+  recent: string[]
 }
 
 export function buildSavePayload(s: GameSnapshot): SaveData {
   return {
-    version: 2,
+    version: 3,
     progress: structuredClone(s.progress),
-    board: serializeBoard(s.board),
     orders: structuredClone(s.orders),
     activeOrderId: s.activeOrderId,
     blueprints: structuredClone(s.blueprints),
@@ -55,6 +47,7 @@ export function buildSavePayload(s: GameSnapshot): SaveData {
       scrapped: s.production.scrapped,
       earned: s.production.earned,
     },
+    recent: [...s.recent],
     savedAt: Date.now(),
   }
 }
@@ -67,18 +60,58 @@ export function saveGame(data: SaveData): void {
   }
 }
 
-interface LegacySave {
+// ── Migrations ────────────────────────────────────────────────
+
+interface V1Save {
   version: 1
-  progress: {
-    credits?: number
-    reputation?: number
-    boardsShipped?: number
-    purchased?: string[]
+  progress: { credits?: number; reputation?: number; boardsShipped?: number; purchased?: string[] }
+}
+
+interface V2Blueprint {
+  templateId: string
+  board: SerializedBoard
+  listBom: number
+  stars: number
+  parts: number
+  joints: number
+  traces: number
+}
+
+interface V2Save {
+  version: 2
+  progress: GameProgress
+  blueprints?: Record<string, V2Blueprint>
+  production?: { selected: string | null; running: boolean; scrapped: number; earned: number }
+  savedAt: number
+}
+
+/** Titles and prices of the first job list, so old blueprints keep selling. */
+const V2_JOBS: Record<string, [string, number]> = {
+  nightlight: ['LED Nightlight', 14],
+  keychain: ['Keychain Light', 15],
+  twin_indicator: ['Twin Indicator', 20],
+  filtered_supply: ['Filtered Lamp', 24],
+  push_to_glow: ['Push-to-Glow', 26],
+  door_chime: ['Door Chime', 28],
+  night_alarm: ['Night Alarm', 32],
+  smart_badge: ['Smart Badge', 45],
+  party_blinker: ['Party Blinker', 58],
+}
+
+function emptyV3(progress: GameProgress): SaveData {
+  return {
+    version: 3,
+    progress,
+    orders: [],
+    activeOrderId: null,
+    blueprints: {},
+    production: { selected: null, running: true, scrapped: 0, earned: 0 },
+    recent: [],
+    savedAt: Date.now(),
   }
 }
 
-/** Carry reputation, licences and some cash over from the first prototype. */
-function migrateV1(old: LegacySave): SaveData {
+function migrateV1(old: V1Save): SaveData {
   const progress = createProgress()
   progress.reputation = old.progress?.reputation ?? 0
   progress.boardsShipped = old.progress?.boardsShipped ?? 0
@@ -93,16 +126,37 @@ function migrateV1(old: LegacySave): SaveData {
   for (const p of old.progress?.purchased ?? []) {
     if (map[p]) progress.levels[map[p]] = 1
   }
-  return {
-    version: 2,
-    progress,
-    board: serializeBoard(createBoard()),
-    orders: [],
-    activeOrderId: null,
-    blueprints: {},
-    production: { selected: null, running: true, scrapped: 0, earned: 0 },
-    savedAt: Date.now(),
+  return emptyV3(progress)
+}
+
+/** Keep progress, licences and blueprints; the job board is rebuilt. */
+function migrateV2(old: V2Save): SaveData {
+  const progress: GameProgress = {
+    ...createProgress(),
+    ...old.progress,
+    levels: { ...(old.progress?.levels ?? {}) },
   }
+  const data = emptyV3(progress)
+  for (const [id, bp] of Object.entries(old.blueprints ?? {})) {
+    const [title, price] = V2_JOBS[id] ?? [id, 15]
+    data.blueprints[id] = {
+      key: id,
+      title,
+      price,
+      board: bp.board,
+      listBom: bp.listBom,
+      stars: bp.stars,
+      parts: bp.parts,
+      joints: bp.joints,
+      traces: bp.traces,
+    }
+  }
+  if (old.production) {
+    data.production = { ...old.production }
+    if (old.production.selected && !data.blueprints[old.production.selected]) data.production.selected = null
+  }
+  data.savedAt = old.savedAt ?? Date.now()
+  return data
 }
 
 export function loadGame(): SaveData | null {
@@ -110,15 +164,17 @@ export function loadGame(): SaveData | null {
     const raw = localStorage.getItem(SAVE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw) as SaveData
-      if (parsed.version === 2) return parsed
+      if (parsed.version === 3) return parsed
+    }
+    const v2 = localStorage.getItem(V2_KEY)
+    if (v2) {
+      const parsed = JSON.parse(v2) as V2Save
+      if (parsed.version === 2) return migrateV2(parsed)
     }
     const legacy = localStorage.getItem(LEGACY_KEY)
     if (legacy) {
-      const parsed = JSON.parse(legacy) as LegacySave
-      if (parsed.version === 1) {
-        localStorage.removeItem(LEGACY_KEY)
-        return migrateV1(parsed)
-      }
+      const parsed = JSON.parse(legacy) as V1Save
+      if (parsed.version === 1) return migrateV1(parsed)
     }
   } catch {
     /* corrupt save: start fresh */
@@ -129,6 +185,7 @@ export function loadGame(): SaveData | null {
 export function clearSave(): void {
   try {
     localStorage.removeItem(SAVE_KEY)
+    localStorage.removeItem(V2_KEY)
     localStorage.removeItem(LEGACY_KEY)
   } catch {
     /* storage unavailable (private mode / sandbox) */
@@ -141,8 +198,7 @@ export function restoreFromSave(data: SaveData): GameSnapshot {
     ...data.progress,
     levels: { ...(data.progress.levels ?? {}) },
   }
-  const board = deserializeBoard(data.board)
-  const orders = (data.orders ?? []).filter((o) => TEMPLATE_BY_ID.has(o.templateId))
+  const orders = (data.orders ?? []).filter((o) => o && o.spec && o.spec.key)
 
   let maxOrd = 0
   for (const o of orders) {
@@ -151,16 +207,10 @@ export function restoreFromSave(data: SaveData): GameSnapshot {
   }
   resetOrderSeq(maxOrd)
 
-  const blueprints: Record<string, Blueprint> = {}
-  for (const [id, bp] of Object.entries(data.blueprints ?? {})) {
-    if (TEMPLATE_BY_ID.has(id)) blueprints[id] = bp
-  }
-
+  const blueprints: Record<string, Blueprint> = { ...(data.blueprints ?? {}) }
   const production = createProductionState()
   production.selected =
-    data.production?.selected && blueprints[data.production.selected]
-      ? data.production.selected
-      : null
+    data.production?.selected && blueprints[data.production.selected] ? data.production.selected : null
   production.running = data.production?.running ?? true
   production.scrapped = data.production?.scrapped ?? 0
   production.earned = data.production?.earned ?? 0
@@ -168,12 +218,10 @@ export function restoreFromSave(data: SaveData): GameSnapshot {
 
   return {
     progress,
-    board,
     orders,
-    activeOrderId: orders.some((o) => o.instanceId === data.activeOrderId)
-      ? data.activeOrderId
-      : null,
+    activeOrderId: orders.some((o) => o.instanceId === data.activeOrderId) ? data.activeOrderId : null,
     blueprints,
     production,
+    recent: data.recent ?? [],
   }
 }

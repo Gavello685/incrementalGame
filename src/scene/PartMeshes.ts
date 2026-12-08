@@ -1,13 +1,15 @@
 import * as THREE from 'three'
-import type { ComponentId } from '../game/Components.ts'
-import { CELL, PAD_HEIGHT } from './Scale.ts'
+import { footprintCells } from '../game/Board.ts'
+import { COMPONENT_CATALOG, type ComponentId } from '../game/Components.ts'
+import { CELL, PAD_HEIGHT, PAD_RADIUS } from './Scale.ts'
 
 /**
  * Procedural part models. All geometry and materials are cached and shared
  * between instances, so placing / removing parts never leaks GPU memory.
  *
- * Local frame: pin 0 at (−CELL/2, 0, 0), pin 1 at (+CELL/2, 0, 0); for the
- * 4-pin MCU pins sit at (±CELL/2, 0, ±CELL/2). y = 0 is the board surface.
+ * Local frame: origin at the centre of the part's footprint (rotation 0), so
+ * a plain 2-pin part has pin 0 at (−CELL/2, 0, 0) and pin 1 at (+CELL/2, 0, 0).
+ * Pin (dx, dy) maps to x = dx·CELL, z = dy·CELL. y = 0 is the board surface.
  */
 
 const H = CELL / 2
@@ -143,24 +145,102 @@ function addJoint(g: THREE.Group, x: number, z: number): void {
   g.add(j)
 }
 
+// ── Footprint frame ────────────────────────────────────────────
+
+/** Pin positions in the part's local frame (origin = footprint centre). */
+function localPins(type: ComponentId): Array<{ x: number; z: number }> {
+  const def = COMPONENT_CATALOG[type]
+  const cells = footprintCells(type, { x: 0, y: 0 }, 0)
+  let cx = 0
+  let cy = 0
+  for (const c of cells) {
+    cx += c.x
+    cy += c.y
+  }
+  cx /= cells.length
+  cy /= cells.length
+  return def.pins.map((p) => ({ x: (p.dx - cx) * CELL, z: (p.dy - cy) * CELL }))
+}
+
+// ── Polarity marks ─────────────────────────────────────────────
+
+/** Red ring = this pin faces +. Dark ring = this pin faces −. */
+function addPolarityRings(g: THREE.Group, type: ComponentId): void {
+  const def = COMPONENT_CATALOG[type]
+  const pins = localPins(type)
+  def.pins.forEach((pin, i) => {
+    if (!pin.plus && !pin.minus) return
+    const ring = new THREE.Mesh(
+      cachedGeo('pol-ring', () =>
+        new THREE.RingGeometry(PAD_RADIUS * 1.12, PAD_RADIUS * 1.62, 32).rotateX(-Math.PI / 2),
+      ),
+      pin.plus
+        ? cachedMat('pol-plus', () => new THREE.MeshBasicMaterial({ color: 0xff2d2d, toneMapped: false }))
+        : cachedMat('pol-minus', () => new THREE.MeshBasicMaterial({ color: 0x1a1d22 })),
+    )
+    ring.position.set(pins[i].x, PAD_HEIGHT + 0.00012, pins[i].z)
+    ring.userData.keepMat = true
+    g.add(ring)
+  })
+}
+
+function badgeTex(glyph: '+' | '−'): THREE.Texture {
+  return cachedTex(`badge-${glyph}`, () =>
+    canvasTex(128, 128, (ctx) => {
+      ctx.fillStyle = glyph === '+' ? '#e8262b' : '#20242b'
+      ctx.beginPath()
+      ctx.arc(64, 64, 60, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 6
+      ctx.stroke()
+      ctx.fillStyle = '#ffffff'
+      // Draw the glyph as bars so it is crisp and centred at any size.
+      ctx.fillRect(30, 55, 68, 18)
+      if (glyph === '+') ctx.fillRect(55, 30, 18, 68)
+    }),
+  )
+}
+
+/**
+ * Flat "+" / "−" badge printed on a body. It is counter-rotated by the board
+ * view (userData.upright) so the minus never reads as a "|".
+ */
+function addBadge(g: THREE.Group, glyph: '+' | '−', x: number, y: number, z: number, size: number): void {
+  const b = new THREE.Mesh(
+    cachedGeo('badge', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)),
+    cachedMat(`badge-${glyph}`, () =>
+      new THREE.MeshBasicMaterial({ map: badgeTex(glyph), transparent: true, toneMapped: false }),
+    ),
+  )
+  b.scale.set(size, 1, size)
+  const pivot = new THREE.Group()
+  pivot.position.set(x, y, z)
+  pivot.userData.upright = true
+  pivot.add(b)
+  b.userData.keepMat = true
+  g.add(pivot)
+}
+
 // ── Text textures ─────────────────────────────────────────────
 
 function coinTopTex(): THREE.Texture {
-  return cachedTex('coin-top', () =>
+  return cachedTex('coin-top2', () =>
     canvasTex(256, 256, (ctx) => {
       const g = ctx.createRadialGradient(110, 100, 10, 128, 128, 128)
       g.addColorStop(0, '#ffffff')
       g.addColorStop(1, '#b8c0c9')
       ctx.fillStyle = g
       ctx.fillRect(0, 0, 256, 256)
+      // Big + : the whole top face of a coin cell is the + terminal.
+      ctx.fillStyle = '#d42a2a'
+      ctx.fillRect(92, 116, 72, 24)
+      ctx.fillRect(116, 92, 24, 72)
       ctx.fillStyle = '#5b6470'
       ctx.textAlign = 'center'
-      ctx.font = 'bold 44px sans-serif'
-      ctx.fillText('CR2032', 128, 118)
-      ctx.font = 'bold 34px sans-serif'
-      ctx.fillText('3V', 128, 162)
-      ctx.font = 'bold 64px sans-serif'
-      ctx.fillText('+', 64, 140)
+      ctx.font = 'bold 30px sans-serif'
+      ctx.fillText('CR2032', 128, 66)
+      ctx.fillText('3V', 128, 210)
     }),
   )
 }
@@ -257,17 +337,70 @@ function mcuBoardTex(): THREE.Texture {
       ctx.font = 'bold 30px sans-serif'
       ctx.textAlign = 'center'
       // Pin order: V (−x,−z) G (+x,−z) 0 (−x,+z) 1 (+x,+z); texture v is flipped.
-      ctx.fillText('V', 70, 62)
-      ctx.fillText('G', 186, 62)
+      ctx.fillStyle = '#ff8a8a'
+      ctx.fillText('V+', 70, 62)
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText('G−', 186, 62)
       ctx.fillText('0', 70, 214)
       ctx.fillText('1', 186, 214)
     }),
   )
 }
 
+function nineVoltTex(): THREE.Texture {
+  return cachedTex('9v-top', () =>
+    canvasTex(128, 256, (ctx) => {
+      // u across the battery (x), v along it; v = 0 is the far end (−z).
+      ctx.fillStyle = '#16181c'
+      ctx.fillRect(0, 0, 128, 256)
+      ctx.fillStyle = '#e8a91d'
+      ctx.fillRect(0, 150, 128, 106)
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.font = 'bold 46px sans-serif'
+      ctx.save()
+      ctx.translate(64, 80)
+      ctx.rotate(-Math.PI / 2)
+      ctx.fillText('9V', 0, 16)
+      ctx.restore()
+      ctx.fillStyle = '#16181c'
+      ctx.font = 'bold 20px sans-serif'
+      ctx.fillText('ALKALINE', 64, 210)
+    }),
+  )
+}
+
+function aaaWrapTex(): THREE.Texture {
+  return cachedTex('aaa-wrap2', () =>
+    canvasTex(256, 64, (ctx) => {
+      ctx.fillStyle = '#2b6fd6'
+      ctx.fillRect(0, 0, 256, 64)
+      ctx.fillStyle = '#e9eef5'
+      ctx.fillRect(0, 26, 256, 12)
+      // The wrap is seen from outside the cylinder, so mirror the text.
+      ctx.translate(256, 0)
+      ctx.scale(-1, 1)
+      ctx.fillStyle = '#ffffff'
+      ctx.font = 'bold 22px sans-serif'
+      ctx.fillText('AAA 1.5V', 20, 22)
+    }),
+  )
+}
+
 // ── Models ─────────────────────────────────────────────────────
 
-function makeResistor(): THREE.Group {
+const BAND_COLORS = [
+  0x1a1a1a, 0x6b3a1e, 0xc0392b, 0xe67e22, 0xf1c40f, 0x27ae60, 0x2e86de, 0x8e44ad, 0x7f8c8d, 0xf4f4f4,
+]
+
+/** Colour code: two digits, a multiplier, and a gold tolerance band. */
+function resistorBands(ohms: number): number[] {
+  const exp = Math.floor(Math.log10(ohms)) - 1
+  const sig = Math.round(ohms / Math.pow(10, exp))
+  return [BAND_COLORS[Math.floor(sig / 10)], BAND_COLORS[sig % 10], BAND_COLORS[Math.max(0, exp)], 0xd4a94a]
+}
+
+function makeResistor(type: ComponentId): THREE.Group {
   const g = new THREE.Group()
   const y = mm(2.4)
   const half = mm(4.2)
@@ -287,15 +420,18 @@ function makeResistor(): THREE.Group {
   body.position.y = y
   g.add(body)
 
-  const bands: Array<[number, number, number]> = [
-    [0x6b3a1e, -half + mm(1.4), mm(1.64)],
-    [0x1a1a1a, -mm(1.2), mm(1.36)],
-    [0xc0392b, mm(0.4), mm(1.36)],
-    [0xd4a94a, half - mm(1.4), mm(1.64)],
+  const e = COMPONENT_CATALOG[type].e
+  const ohms = e.kind === 'resistor' ? e.ohms : 220
+  const layout: Array<[number, number]> = [
+    [-half + mm(1.4), mm(1.64)],
+    [-mm(1.0), mm(1.36)],
+    [mm(0.5), mm(1.36)],
+    [half - mm(1.4), mm(1.64)],
   ]
-  bands.forEach(([color, x, r], i) => {
+  resistorBands(ohms).forEach((color, i) => {
+    const [x, r] = layout[i]
     const band = mesh(
-      cachedGeo(`res-band-${i}`, () => new THREE.CylinderGeometry(r, r, mm(0.65), 20).rotateZ(Math.PI / 2)),
+      cachedGeo(`res-band-${i}`, () => new THREE.CylinderGeometry(r, r, mm(0.75), 20).rotateZ(Math.PI / 2)),
       cachedMat(`res-band-${color}`, () =>
         new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: color === 0xd4a94a ? 0.7 : 0 }),
       ),
@@ -312,26 +448,52 @@ function makeResistor(): THREE.Group {
   return g
 }
 
-function makeLed(): THREE.Group {
+function ledColor(type: ComponentId): number {
+  const e = COMPONENT_CATALOG[type].e
+  return e.kind === 'led' ? e.color : 0xff3b2f
+}
+
+function ledOffMat(color: number): THREE.Material {
+  return cachedMat(`led-off-${color}`, () => {
+    const c = new THREE.Color(color)
+    return new THREE.MeshPhysicalMaterial({
+      color: c,
+      roughness: 0.12,
+      clearcoat: 1,
+      transparent: true,
+      opacity: color === 0xf2f6ff ? 0.6 : 0.82,
+      emissive: c.clone().multiplyScalar(0.12),
+      emissiveIntensity: 0.4,
+    })
+  })
+}
+
+function ledOnMat(color: number, level: number): THREE.Material {
+  return cachedMat(`led-on-${color}-${level}`, () => {
+    const c = new THREE.Color(color)
+    return new THREE.MeshPhysicalMaterial({
+      color: c.clone().lerp(new THREE.Color(0xffffff), 0.3),
+      roughness: 0.1,
+      clearcoat: 1,
+      transparent: true,
+      opacity: 0.9,
+      emissive: c,
+      emissiveIntensity: [0.9, 1.8, 2.8][level],
+      toneMapped: false,
+    })
+  })
+}
+
+function makeLed(type: ComponentId): THREE.Group {
   const g = new THREE.Group()
+  const color = ledColor(type)
+  g.userData.ledColor = color
   const standoff = mm(3.5)
   const r = mm(2.8)
   const bodyH = mm(6)
+  const off = ledOffMat(color)
 
-  const flange = mesh(
-    cachedGeo('led-flange', () => new THREE.CylinderGeometry(mm(3.25), mm(3.25), mm(1), 24)),
-    cachedMat('led-off', () =>
-      new THREE.MeshPhysicalMaterial({
-        color: 0xff3b2f,
-        roughness: 0.12,
-        clearcoat: 1,
-        transparent: true,
-        opacity: 0.82,
-        emissive: 0x400800,
-        emissiveIntensity: 0.4,
-      }),
-    ),
-  )
+  const flange = mesh(cachedGeo('led-flange', () => new THREE.CylinderGeometry(mm(3.25), mm(3.25), mm(1), 24)), off)
   flange.position.y = standoff + mm(0.5)
   flange.userData.ledBody = true
   g.add(flange)
@@ -345,13 +507,13 @@ function makeLed(): THREE.Group {
       }
       return new THREE.LatheGeometry(pts, 24)
     }),
-    flange.material,
+    off,
   )
   body.position.y = standoff + mm(1)
   body.userData.ledBody = true
   g.add(body)
 
-  // Anvil and post, visible through the epoxy.
+  // Anvil (cathode, larger) and post (anode), visible through the epoxy.
   const inner = cachedMat('led-inner', () => new THREE.MeshStandardMaterial({ color: 0x8a8f96, metalness: 0.8, roughness: 0.4 }))
   const anvil = mesh(cachedGeo('led-anvil', () => new THREE.BoxGeometry(mm(1.6), mm(3.2), mm(0.5))), inner, false)
   anvil.position.set(mm(0.9), standoff + mm(2.6), 0)
@@ -365,12 +527,11 @@ function makeLed(): THREE.Group {
     addJoint(g, s * H, 0)
   }
 
-  // Additive glow halo, shown when lit.
   const glow = new THREE.Sprite(
-    cachedMat('led-glow', () =>
+    cachedMat(`led-glow-${color}`, () =>
       new THREE.SpriteMaterial({
         map: glowTexture(),
-        color: 0xff5a3c,
+        color,
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
@@ -381,14 +542,15 @@ function makeLed(): THREE.Group {
   glow.position.y = standoff + mm(6)
   glow.visible = false
   glow.userData.glow = true
+  glow.userData.glowBase = raw(24)
   g.add(glow)
 
   const pool = new THREE.Mesh(
     cachedGeo('led-pool', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)),
-    cachedMat('led-pool', () =>
+    cachedMat(`led-pool-${color}`, () =>
       new THREE.MeshBasicMaterial({
         map: glowTexture(),
-        color: 0xff4a2a,
+        color,
         transparent: true,
         opacity: 0.55,
         blending: THREE.AdditiveBlending,
@@ -400,57 +562,186 @@ function makeLed(): THREE.Group {
   pool.position.y = mm(0.6)
   pool.visible = false
   pool.userData.glow = true
+  pool.userData.glowBase = raw(36)
   g.add(pool)
   return g
 }
 
-function makeCoinCell(): THREE.Group {
+function makeCoinCell(type: ComponentId): THREE.Group {
   const g = new THREE.Group()
+  const [pPlus, pMinus] = localPins(type)
+  // Holder sits behind the pins (toward −z), pins poke out of its front edge.
+  const cz = -raw(2.5)
+  const R = raw(10.5)
   const holder = mesh(
-    cachedGeo('bat-holder', () => {
+    cachedGeo('bat-holder2', () => {
       const shape = new THREE.Shape()
-      shape.absarc(0, 0, raw(7.8), 0, Math.PI * 2, false)
+      shape.absarc(0, 0, R, 0, Math.PI * 2, false)
       const hole = new THREE.Path()
-      hole.absarc(0, 0, raw(7.1), 0, Math.PI * 2, true)
+      hole.absarc(0, 0, R - raw(0.9), 0, Math.PI * 2, true)
       shape.holes.push(hole)
-      return new THREE.ExtrudeGeometry(shape, { depth: raw(3.2), bevelEnabled: false, curveSegments: 32 }).rotateX(
+      return new THREE.ExtrudeGeometry(shape, { depth: raw(3.4), bevelEnabled: false, curveSegments: 40 }).rotateX(
         -Math.PI / 2,
       )
     }),
     M.blackPlastic(),
   )
-  holder.position.y = raw(0.2)
+  holder.position.set(0, raw(0.2), cz)
   g.add(holder)
 
   const floor = mesh(
-    cachedGeo('bat-floor', () => new THREE.CylinderGeometry(raw(7.4), raw(7.4), raw(0.8), 32)),
+    cachedGeo('bat-floor2', () => new THREE.CylinderGeometry(R - raw(0.4), R - raw(0.4), raw(0.8), 40)),
     M.blackPlastic(),
   )
-  floor.position.y = raw(0.6)
+  floor.position.set(0, raw(0.6), cz)
   g.add(floor)
 
   const coinSide = cachedMat('coin-side', () =>
     new THREE.MeshStandardMaterial({ color: 0xdfe4ea, metalness: 1, roughness: 0.2 }),
   )
-  const coinTop = cachedMat('coin-top', () =>
-    new THREE.MeshStandardMaterial({ map: coinTopTex(), metalness: 0.85, roughness: 0.25 }),
+  const coinTop = cachedMat('coin-top2', () =>
+    new THREE.MeshStandardMaterial({ map: coinTopTex(), metalness: 0.6, roughness: 0.3 }),
   )
   const coin = mesh(
-    cachedGeo('bat-coin', () => new THREE.CylinderGeometry(raw(6.9), raw(6.9), raw(2.6), 40)),
+    cachedGeo('bat-coin2', () => new THREE.CylinderGeometry(raw(9.6), raw(9.6), raw(2.6), 48)),
     [coinSide, coinTop, coinSide],
   )
-  coin.position.y = raw(2.3)
+  coin.position.set(0, raw(2.3), cz)
   g.add(coin)
 
-  // Spring clip over the top, toward the + pin.
-  const clip = mesh(cachedGeo('bat-clip', () => new THREE.BoxGeometry(raw(8), raw(0.4), raw(4))), M.steel())
-  clip.position.set(-raw(4.5), raw(3.8), 0)
+  // + spring clip from the + pin arching onto the coin's top face.
+  const clip = mesh(
+    cachedGeo('bat-clip2', () => {
+      const path = new THREE.CurvePath<THREE.Vector3>()
+      const a = new THREE.Vector3(pPlus.x, raw(0.6), pPlus.z)
+      const b = new THREE.Vector3(pPlus.x * 0.6, raw(4.4), pPlus.z - raw(5))
+      const c = new THREE.Vector3(-raw(1), raw(3.9), cz)
+      path.add(new THREE.QuadraticBezierCurve3(a, new THREE.Vector3(pPlus.x, raw(4.4), pPlus.z), b))
+      path.add(new THREE.LineCurve3(b, c))
+      return new THREE.TubeGeometry(path, 16, raw(0.9), 6, false)
+    }),
+    M.steel(),
+  )
+  g.add(clip)
+  // − tab tucked under the holder.
+  const tab = mesh(cachedGeo('bat-tab', () => new THREE.BoxGeometry(raw(2.4), raw(0.5), raw(6))), M.steel(), false)
+  tab.position.set(pMinus.x, raw(0.5), pMinus.z - raw(2.5))
+  g.add(tab)
+
+  for (const p of [pPlus, pMinus]) {
+    const pin = mesh(cachedGeo('bat-pin', () => new THREE.CylinderGeometry(raw(0.5), raw(0.5), raw(2.2), 8)), M.steel(), false)
+    pin.position.set(p.x, raw(0.1), p.z)
+    g.add(pin)
+    addJoint(g, p.x, p.z)
+  }
+  // Moulded polarity marks on the holder rim, next to each pin.
+  addBadge(g, '+', pPlus.x * 1.05, raw(3.7), pPlus.z - raw(6.5), raw(6))
+  addBadge(g, '−', pMinus.x * 1.05, raw(3.7), pMinus.z - raw(6.5), raw(6))
+  return g
+}
+
+/** A flexible lead wire from a body down into a pad. */
+function wireGeo(key: string, from: THREE.Vector3, to: { x: number; z: number }): THREE.TubeGeometry {
+  return cachedGeo(`wire-${key}`, () => {
+    const end = new THREE.Vector3(to.x, -INTO_BOARD, to.z)
+    const top = new THREE.Vector3(to.x, raw(3), to.z)
+    const curve = new THREE.CubicBezierCurve3(
+      from,
+      new THREE.Vector3(from.x, from.y, (from.z + to.z) / 2 + raw(4)),
+      new THREE.Vector3(to.x, raw(9), to.z),
+      top,
+    )
+    const path = new THREE.CurvePath<THREE.Vector3>()
+    path.add(curve)
+    path.add(new THREE.LineCurve3(top, end))
+    return new THREE.TubeGeometry(path, 28, raw(0.75), 8, false)
+  })
+}
+
+const wireMat = (plus: boolean) =>
+  cachedMat(plus ? 'wire-red' : 'wire-black', () =>
+    new THREE.MeshStandardMaterial({ color: plus ? 0xd8262b : 0x16181c, roughness: 0.5 }),
+  )
+
+function makeNineVolt(type: ComponentId): THREE.Group {
+  const g = new THREE.Group()
+  const [pPlus, pMinus] = localPins(type)
+  const L = raw(48.5)
+  const W = raw(26.5)
+  const T = raw(17.5)
+  const front = pPlus.z - raw(9)
+  const cz = front - L / 2
+  const side = cachedMat('9v-side', () => new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.45, metalness: 0.2 }))
+  const top = cachedMat('9v-top', () => new THREE.MeshStandardMaterial({ map: nineVoltTex(), roughness: 0.4, metalness: 0.2 }))
+  const body = mesh(cachedGeo('9v-body', () => new THREE.BoxGeometry(W, T, L)), [side, side, top, side, side, side])
+  body.position.set(0, T / 2 + raw(0.3), cz)
+  g.add(body)
+
+  // Snap clip on the front end.
+  const clip = mesh(
+    cachedGeo('9v-clip', () => new THREE.BoxGeometry(W * 0.9, raw(7), raw(4))),
+    cachedMat('9v-clip', () => new THREE.MeshStandardMaterial({ color: 0x24272d, roughness: 0.7 })),
+  )
+  clip.position.set(0, T - raw(4), front + raw(2))
   g.add(clip)
 
+  const exitY = T - raw(4)
+  g.add(mesh(wireGeo('9v+', new THREE.Vector3(pPlus.x * 0.7, exitY, front + raw(4)), pPlus), wireMat(true), false))
+  g.add(mesh(wireGeo('9v-', new THREE.Vector3(pMinus.x * 0.7, exitY, front + raw(4)), pMinus), wireMat(false), false))
+  addJoint(g, pPlus.x, pPlus.z)
+  addJoint(g, pMinus.x, pMinus.z)
+  addBadge(g, '+', -W / 4, T + raw(0.35), front - raw(7), raw(8))
+  addBadge(g, '−', W / 4, T + raw(0.35), front - raw(7), raw(8))
+  return g
+}
+
+function makeAaaPack(type: ComponentId): THREE.Group {
+  const g = new THREE.Group()
+  const [pPlus, pMinus] = localPins(type)
+  const W = 2 * CELL + raw(12)
+  const L = raw(48)
+  const front = pPlus.z - raw(9)
+  const cz = front - L / 2
+  const wall = raw(1.6)
+  const Ht = raw(12)
+
+  const box = new THREE.Group()
+  box.position.set(0, 0, cz)
+  const plastic = M.blackPlastic()
+  const floor = mesh(cachedGeo('aaa-floor', () => new THREE.BoxGeometry(W, wall, L)), plastic)
+  floor.position.y = wall / 2 + raw(0.3)
+  box.add(floor)
   for (const s of [-1, 1]) {
-    g.add(mesh(radialLeadGeo(`bat-${s}`, s * H, 0, s * raw(7.6), 0, raw(1.2)), M.steel(), false))
-    addJoint(g, s * H, 0)
+    const sideWall = mesh(cachedGeo('aaa-side', () => new THREE.BoxGeometry(wall, Ht, L)), plastic)
+    sideWall.position.set(s * (W / 2 - wall / 2), Ht / 2 + raw(0.3), 0)
+    box.add(sideWall)
+    const endWall = mesh(cachedGeo('aaa-end', () => new THREE.BoxGeometry(W, Ht, wall)), plastic)
+    endWall.position.set(0, Ht / 2 + raw(0.3), s * (L / 2 - wall / 2))
+    box.add(endWall)
   }
+  const wrap = cachedMat('aaa-wrap', () => new THREE.MeshStandardMaterial({ map: aaaWrapTex(), roughness: 0.4, metalness: 0.3 }))
+  const cap = cachedMat('aaa-cap', () => new THREE.MeshStandardMaterial({ color: 0xc9cfd6, metalness: 1, roughness: 0.25 }))
+  const cellGeo = cachedGeo('aaa-cell', () => new THREE.CylinderGeometry(raw(5.2), raw(5.2), L - 2 * wall - raw(1), 24).rotateX(Math.PI / 2))
+  const nubGeo = cachedGeo('aaa-nub', () => new THREE.CylinderGeometry(raw(1.6), raw(1.6), raw(1), 12).rotateX(Math.PI / 2))
+  for (let i = 0; i < 3; i++) {
+    const x = (i - 1) * raw(11.2)
+    const c = mesh(cellGeo, [wrap, cap, cap])
+    c.position.set(x, wall + raw(5.4), 0)
+    box.add(c)
+    // Alternate directions, like a real series holder.
+    const nub = mesh(nubGeo, cap, false)
+    nub.position.set(x, wall + raw(5.4), (i % 2 === 0 ? 1 : -1) * (L / 2 - wall - raw(0.8)))
+    box.add(nub)
+  }
+  g.add(box)
+
+  const exitY = raw(8)
+  g.add(mesh(wireGeo('aaa+', new THREE.Vector3(pPlus.x * 0.8, exitY, front + raw(1)), pPlus), wireMat(true), false))
+  g.add(mesh(wireGeo('aaa-', new THREE.Vector3(pMinus.x * 0.8, exitY, front + raw(1)), pMinus), wireMat(false), false))
+  addJoint(g, pPlus.x, pPlus.z)
+  addJoint(g, pMinus.x, pMinus.z)
+  addBadge(g, '+', pPlus.x * 0.8, Ht + raw(0.45), front - raw(2.5), raw(7))
+  addBadge(g, '−', pMinus.x * 0.8, Ht + raw(0.45), front - raw(2.5), raw(7))
   return g
 }
 
@@ -472,6 +763,52 @@ function makeCapacitor(): THREE.Group {
   for (const s of [-1, 1]) {
     g.add(mesh(radialLeadGeo(`cap-${s}`, s * H, 0, s * mm(1.25), 0, standoff), M.lead(), false))
     addJoint(g, s * H, 0)
+  }
+  return g
+}
+
+function makeCeramic(): THREE.Group {
+  const g = new THREE.Group()
+  const standoff = mm(2.2)
+  const disc = mesh(
+    cachedGeo('cer-disc', () => new THREE.SphereGeometry(mm(2.6), 20, 12).scale(1, 1, 0.42)),
+    cachedMat('cer-disc', () => new THREE.MeshStandardMaterial({ color: 0xd9822b, roughness: 0.55 })),
+  )
+  disc.position.y = standoff + mm(2.4)
+  g.add(disc)
+  for (const s of [-1, 1]) {
+    g.add(mesh(radialLeadGeo(`cer-${s}`, s * H, 0, s * mm(1.2), 0, standoff + mm(0.6)), M.lead(), false))
+    addJoint(g, s * H, 0)
+  }
+  return g
+}
+
+function makeJumper(type: ComponentId): THREE.Group {
+  const g = new THREE.Group()
+  const [a, b] = localPins(type)
+  const hop = raw(5)
+  const sleeve = mesh(
+    cachedGeo('jumper-sleeve', () => {
+      const curve = new THREE.CubicBezierCurve3(
+        new THREE.Vector3(a.x, raw(2), 0),
+        new THREE.Vector3(a.x, hop * 1.5, 0),
+        new THREE.Vector3(b.x, hop * 1.5, 0),
+        new THREE.Vector3(b.x, raw(2), 0),
+      )
+      return new THREE.TubeGeometry(curve, 30, raw(1.1), 10, false)
+    }),
+    cachedMat('jumper-sleeve', () => new THREE.MeshStandardMaterial({ color: 0x2f9e5a, roughness: 0.5 })),
+  )
+  g.add(sleeve)
+  for (const p of [a, b]) {
+    const leg = mesh(
+      cachedGeo('jumper-leg', () => new THREE.CylinderGeometry(LEAD_R, LEAD_R, raw(2) + INTO_BOARD, 6)),
+      M.lead(),
+      false,
+    )
+    leg.position.set(p.x, (raw(2) - INTO_BOARD) / 2, p.z)
+    g.add(leg)
+    addJoint(g, p.x, p.z)
   }
   return g
 }
@@ -527,16 +864,10 @@ function makeBuzzer(): THREE.Group {
 function makeMcu(): THREE.Group {
   const g = new THREE.Group()
   const carrierY = mm(4.2)
+  const edge = cachedMat('mcu-edge', () => new THREE.MeshStandardMaterial({ color: 0x3d2479, roughness: 0.5 }))
   const carrier = mesh(
     cachedGeo('mcu-carrier', () => new THREE.BoxGeometry(CELL + mm(6), mm(1.2), CELL + mm(6))),
-    [
-      cachedMat('mcu-edge', () => new THREE.MeshStandardMaterial({ color: 0x3d2479, roughness: 0.5 })),
-      cachedMat('mcu-edge', () => new THREE.MeshStandardMaterial({ color: 0x3d2479, roughness: 0.5 })),
-      cachedMat('mcu-board', () => new THREE.MeshStandardMaterial({ map: mcuBoardTex(), roughness: 0.45 })),
-      cachedMat('mcu-edge', () => new THREE.MeshStandardMaterial({ color: 0x3d2479, roughness: 0.5 })),
-      cachedMat('mcu-edge', () => new THREE.MeshStandardMaterial({ color: 0x3d2479, roughness: 0.5 })),
-      cachedMat('mcu-edge', () => new THREE.MeshStandardMaterial({ color: 0x3d2479, roughness: 0.5 })),
-    ],
+    [edge, edge, cachedMat('mcu-board', () => new THREE.MeshStandardMaterial({ map: mcuBoardTex(), roughness: 0.45 })), edge, edge, edge],
   )
   carrier.position.y = carrierY
   g.add(carrier)
@@ -576,7 +907,6 @@ function makeMcu(): THREE.Group {
   status.userData.statusLed = true
   g.add(status)
 
-  // Header posts at each pin.
   const spacer = cachedGeo('mcu-spacer', () => new THREE.BoxGeometry(mm(2.6), mm(2.6), mm(2.6)))
   const pinGeo = cachedGeo('mcu-pin', () => new THREE.CylinderGeometry(mm(0.45), mm(0.45), carrierY + mm(2.2) + INTO_BOARD, 8))
   for (const [x, z] of [[-H, -H], [H, -H], [-H, H], [H, H]]) {
@@ -592,19 +922,20 @@ function makeMcu(): THREE.Group {
 }
 
 export function createPartMesh(type: ComponentId): THREE.Group {
+  const def = COMPONENT_CATALOG[type]
   let g: THREE.Group
-  switch (type) {
+  switch (def.family) {
     case 'battery':
-      g = makeCoinCell()
+      g = type === 'bat_9v' ? makeNineVolt(type) : type === 'bat_aaa3' ? makeAaaPack(type) : makeCoinCell(type)
       break
     case 'resistor':
-      g = makeResistor()
+      g = makeResistor(type)
       break
     case 'led':
-      g = makeLed()
+      g = makeLed(type)
       break
     case 'capacitor':
-      g = makeCapacitor()
+      g = type === 'cap_cer' ? makeCeramic() : makeCapacitor()
       break
     case 'switch':
       g = makeSwitch()
@@ -612,52 +943,65 @@ export function createPartMesh(type: ComponentId): THREE.Group {
     case 'buzzer':
       g = makeBuzzer()
       break
-    case 'microcontroller':
+    case 'mcu':
       g = makeMcu()
       break
+    case 'jumper':
+      g = makeJumper(type)
+      break
   }
+  addPolarityRings(g, type)
   g.userData.kind = 'part'
   g.userData.type = type
+  g.userData.family = def.family
   return g
 }
 
 export interface PartVisualState {
   working: boolean
   fault: boolean
+  /** LED brightness 0..1 (0 = dark). */
+  brightness?: number
+  /** Blink phase (0 or 1) when driven by an MCU pin; undefined = steady. */
+  blink?: number
 }
 
-/** Swap shared materials / toggle helpers to show a part's live state. */
-export function applyPartState(g: THREE.Object3D, st: PartVisualState): void {
-  g.userData.working = st.working
+function setLit(g: THREE.Object3D, lit: boolean): void {
+  if (g.userData.litNow === lit) return
+  g.userData.litNow = lit
+  const color = g.userData.ledColor as number | undefined
+  const level = g.userData.level as number
   g.traverse((o) => {
-    if (o.userData.glow) o.visible = st.working
-    if (o.userData.ledBody && o instanceof THREE.Mesh) {
-      o.material = st.working
-        ? cachedMat('led-on', () =>
-            new THREE.MeshPhysicalMaterial({
-              color: 0xff6a4a,
-              roughness: 0.1,
-              clearcoat: 1,
-              transparent: true,
-              opacity: 0.9,
-              emissive: 0xff2a10,
-              emissiveIntensity: 2.6,
-              toneMapped: false,
-            }),
-          )
-        : cachedMat('led-off', () => new THREE.MeshStandardMaterial())
+    if (o.userData.glow) o.visible = lit
+    if (o.userData.ledBody && o instanceof THREE.Mesh && color !== undefined) {
+      o.material = lit ? ledOnMat(color, level) : ledOffMat(color)
     }
     if (o.userData.statusLed && o instanceof THREE.Mesh) {
-      o.material = st.working
-        ? cachedMat('mcu-status-on', () =>
-            new THREE.MeshBasicMaterial({ color: 0x6dff9e, toneMapped: false }),
-          )
+      o.material = lit
+        ? cachedMat('mcu-status-on', () => new THREE.MeshBasicMaterial({ color: 0x6dff9e, toneMapped: false }))
         : cachedMat('mcu-status-off', () => new THREE.MeshStandardMaterial())
     }
   })
 }
 
-/** Per-frame flourishes: buzzer hum, LED flicker-in, spawn pop. */
+/** Show a part's live state (LED brightness, blinking, status lights). */
+export function applyPartState(g: THREE.Object3D, st: PartVisualState): void {
+  const b = st.brightness ?? (st.working ? 1 : 0)
+  const level = b <= 0 ? 0 : b < 0.3 ? 0 : b < 0.7 ? 1 : 2
+  const on = g.userData.family === 'led' ? b > 0 : st.working
+  const changed = g.userData.level !== level || g.userData.on !== on
+  g.userData.working = st.working
+  g.userData.on = on
+  g.userData.level = level
+  g.userData.blink = st.blink
+  if (changed) g.userData.litNow = undefined
+  g.traverse((o) => {
+    if (o.userData.glowBase) o.scale.setScalar(o.userData.glowBase * (0.45 + 0.75 * b))
+  })
+  if (st.blink === undefined) setLit(g, on)
+}
+
+/** Per-frame flourishes: buzzer hum, MCU blinking, spawn pop. */
 export function tickPart(g: THREE.Object3D, dt: number, clock: number): void {
   const spawn = g.userData.spawn as number | undefined
   if (spawn !== undefined && spawn < 1) {
@@ -667,12 +1011,20 @@ export function tickPart(g: THREE.Object3D, dt: number, clock: number): void {
     g.scale.setScalar(Math.max(0.01, back))
     g.position.y = (g.userData.baseY ?? 0) + (1 - t) * 0.008
   }
-  if (g.userData.type === 'buzzer') {
-    const on = !!g.userData.working
+  const blink = g.userData.blink as number | undefined
+  const on = !!g.userData.on
+  let active = on
+  if (blink !== undefined) {
+    active = on && Math.floor(clock * 2.4 + blink) % 2 === 0
+    setLit(g, active)
+  }
+  if (g.userData.family === 'mcu' && on) {
+    // Heartbeat on the status LED.
+    setLit(g, Math.floor(clock * 2.4) % 2 === 0)
+  }
+  if (g.userData.family === 'buzzer') {
     g.traverse((o) => {
-      if (o.userData.vibrate) {
-        o.position.x = on ? Math.sin(clock * 90) * 0.00012 : 0
-      }
+      if (o.userData.vibrate) o.position.x = active ? Math.sin(clock * 90) * 0.00012 : 0
     })
   }
 }
@@ -686,7 +1038,7 @@ export function createGhostMesh(type: ComponentId): THREE.Group {
     if (o instanceof THREE.Mesh) {
       o.castShadow = false
       o.receiveShadow = false
-      o.material = ghostMaterial(true)
+      if (!o.userData.keepMat) o.material = ghostMaterial(true)
     }
   })
   for (const o of remove) o.removeFromParent()
@@ -710,7 +1062,7 @@ export function ghostMaterial(valid: boolean): THREE.Material {
 export function setGhostValid(g: THREE.Object3D, valid: boolean): void {
   const m = ghostMaterial(valid)
   g.traverse((o) => {
-    if (o instanceof THREE.Mesh) o.material = m
+    if (o instanceof THREE.Mesh && !o.userData.keepMat) o.material = m
   })
 }
 

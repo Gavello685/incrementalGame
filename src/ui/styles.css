@@ -608,10 +608,59 @@ kbd {
 .part-tray {
   flex: 1;
   display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
   padding: 2px;
+}
+
+.family-row,
+.variant-row {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.variant-row:empty {
+  display: none;
+}
+
+.family-chip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 6px;
+  border-radius: 10px;
+  border: 1.5px solid transparent;
+  background: var(--paper-2);
+  color: var(--muted);
+  font-weight: 800;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.family-chip small {
+  font-size: 0.66rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(36, 52, 71, 0.08);
+}
+
+.family-chip:hover {
+  border-color: var(--paper-edge);
+}
+
+.family-chip.selected {
+  background: var(--ink);
+  color: #fff;
+}
+
+.family-chip.selected small {
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .part-chip {
@@ -747,6 +796,220 @@ kbd {
 
 .chrome[data-mode='bench'] .walk-hint {
   display: none;
+}
+
+.chrome.mouse-locked .walk-hint .primary-btn {
+  display: none;
+}
+
+/* Walk-mode crosshair (shown while the mouse is captured) */
+
+.crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  display: none;
+  z-index: 4;
+}
+
+.crosshair.on {
+  display: block;
+}
+
+.crosshair i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 2px rgba(36, 52, 71, 0.55);
+  transition: transform 0.15s;
+}
+
+.crosshair.target i {
+  transform: scale(1.6);
+  background: var(--coral);
+}
+
+.crosshair span {
+  position: absolute;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(36, 52, 71, 0.8);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.crosshair span:empty {
+  display: none;
+}
+
+/* Part icons: one tiny CSS drawing per family, tinted by --swatch */
+
+.part-icon {
+  position: relative;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1.5px var(--paper-edge);
+}
+
+.part-icon i {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+.i-bat i {
+  width: 14px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--swatch);
+  box-shadow: inset 0 0 0 1.5px rgba(0, 0, 0, 0.25);
+}
+
+.i-bat::after {
+  content: '+';
+  position: absolute;
+  left: 1px;
+  top: -3px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #e8262b;
+}
+
+.i-res i {
+  width: 16px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--swatch) 0 25%, #c0392b 25% 37%, var(--swatch) 37% 50%, #c0392b 50% 62%, var(--swatch) 62% 75%, #d4a94a 75% 87%, var(--swatch) 87%);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+
+.i-led i {
+  width: 11px;
+  height: 14px;
+  border-radius: 6px 6px 2px 2px;
+  background: var(--swatch);
+  box-shadow: 0 0 6px var(--swatch), inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+}
+
+.i-cap i {
+  width: 10px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--swatch);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+}
+
+.i-sw i {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: radial-gradient(circle, var(--swatch) 0 4px, #2b3038 4.5px);
+}
+
+.i-bz i {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #2b3038 0 2px, #f2efe6 2.5px 4px, var(--swatch) 4.5px);
+}
+
+.i-mcu i {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--swatch);
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3px #c9cfd6;
+}
+
+.i-jmp i {
+  width: 16px;
+  height: 8px;
+  border: 2.5px solid #2f9e5a;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+}
+
+/* Order spec details */
+
+.bom-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.bom-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px 1px 1px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--paper-edge);
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.bom-chip .part-icon {
+  width: 18px;
+  height: 18px;
+  box-shadow: none;
+}
+
+.bom-chip.free {
+  padding: 1px 6px;
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.spec-notes {
+  margin: 0 0 6px;
+  padding-left: 16px;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.checklist li small {
+  display: block;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.hint {
+  margin-top: 8px;
+  font-size: 0.8rem;
+  border-radius: 8px;
+  background: #fff6dd;
+  padding: 6px 10px;
+}
+
+.hint summary {
+  cursor: pointer;
+  font-weight: 800;
+  color: #8a6400;
+}
+
+.hint p {
+  margin: 6px 0 2px;
+  line-height: 1.4;
+}
+
+.help b.plus {
+  color: #e8262b;
 }
 
 /* ── Drawer ─────────────────────────────────────────────── */
@@ -1035,9 +1298,8 @@ kbd {
     padding: 5px 10px 5px 6px;
     gap: 6px;
   }
-  .part-chip .swatch {
-    width: 18px;
-    height: 18px;
+  .family-chip {
+    padding: 3px 8px 3px 4px;
   }
   .ghost-btn {
     padding: 7px 10px;

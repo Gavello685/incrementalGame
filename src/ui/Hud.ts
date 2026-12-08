@@ -1,4 +1,10 @@
-import { COMPONENT_CATALOG, type ComponentId } from '../game/Components.ts'
+import {
+  COMPONENT_CATALOG,
+  FAMILY_LABEL,
+  familyOf,
+  type ComponentId,
+  type Family,
+} from '../game/Components.ts'
 import {
   formatMoney,
   level,
@@ -10,9 +16,10 @@ import {
   type UpgradeCategory,
 } from '../game/Economy.ts'
 import {
-  templateFor,
-  TEMPLATE_BY_ID,
+  bomEntries,
+  describeOutput,
   type ActiveOrder,
+  type OrderSpec,
   type OrderValidation,
 } from '../game/Orders.ts'
 import {
@@ -28,6 +35,7 @@ export type ScreenMode = 'walk' | 'bench'
 
 export interface HudCallbacks {
   onSelectPart: (id: ComponentId) => void
+  onSelectFamily: (family: Family) => void
   onTool: (tool: Tool) => void
   onRotate: () => void
   onUndo: () => void
@@ -36,7 +44,7 @@ export interface HudCallbacks {
   onSelectOrder: (instanceId: string) => void
   onDeclineOrder: (instanceId: string) => void
   onBuy: (upgradeId: string) => void
-  onProduce: (templateId: string) => void
+  onProduce: (key: string) => void
   onToggleLine: () => void
   onSit: () => void
   onStand: () => void
@@ -106,6 +114,7 @@ export class Hud {
             <div id="orders-list"></div>
             <p class="section-label">Requirements</p>
             <ul class="checklist" id="checklist"></ul>
+            <details class="hint" id="order-hint" hidden><summary>Hint</summary><p></p></details>
           </div>
         </aside>
 
@@ -137,7 +146,10 @@ export class Hud {
             <button type="button" data-tool="wire" title="Draw copper (2)"><kbd>2</kbd>Wire</button>
             <button type="button" data-tool="erase" title="Erase (3)"><kbd>3</kbd>Erase</button>
           </div>
-          <div class="part-tray" id="inventory"></div>
+          <div class="part-tray" id="inventory">
+            <div class="variant-row" id="variant-row"></div>
+            <div class="family-row" id="family-row"></div>
+          </div>
           <div class="actions">
             <button type="button" class="ghost-btn" id="btn-rotate" title="Rotate (R)"><kbd>R</kbd>Rotate</button>
             <button type="button" class="ghost-btn" id="btn-undo" title="Undo (Ctrl+Z)"><kbd>Z</kbd>Undo</button>
@@ -148,8 +160,9 @@ export class Hud {
 
         <div class="walk-hint" id="walk-hint">
           <button type="button" class="primary-btn" id="btn-sit">Sit at the bench <kbd>E</kbd></button>
-          <p>WASD to walk · hold right mouse to look · the assembly line is to your right</p>
+          <p id="walk-help">Click to look around · WASD to walk · Esc frees the mouse · the assembly line is to your right</p>
         </div>
+        <div class="crosshair" id="crosshair"><i></i><span id="crosshair-label"></span></div>
       </div>
 
       <div class="drawer" id="drawer" hidden>
@@ -174,7 +187,7 @@ export class Hud {
       'stat-cash', 'stat-rep', 'stat-shipped', 'status-line', 'orders-list', 'checklist',
       'bom', 'quote-sum', 'btn-ship', 'ship-note', 'panel-line', 'line-mini', 'inventory',
       'drawer', 'drawer-body', 'toast-host', 'walk-hint', 'bench-tray', 'right-col', 'panel-orders',
-      'panel-quote',
+      'panel-quote', 'family-row', 'variant-row', 'order-hint', 'crosshair', 'crosshair-label',
     ]) {
       this.el[id] = this.qs(`#${id}`)
     }
@@ -223,8 +236,11 @@ export class Hud {
       if (card) this.cb.onSelectOrder(card.dataset.order!)
     })
     this.el['inventory'].addEventListener('click', (e) => {
-      const chip = (e.target as HTMLElement).closest<HTMLElement>('[data-part]')
+      const t = e.target as HTMLElement
+      const chip = t.closest<HTMLElement>('[data-part]')
       if (chip) this.cb.onSelectPart(chip.dataset.part as ComponentId)
+      const fam = t.closest<HTMLElement>('[data-family]')
+      if (fam) this.cb.onSelectFamily(fam.dataset.family as Family)
     })
     this.el['drawer-body'].addEventListener('click', (e) => {
       const t = e.target as HTMLElement
@@ -328,20 +344,45 @@ export class Hud {
     if (this.changed('shipped', shipped)) this.el['stat-shipped'].textContent = shipped
   }
 
+  /** Walk-mode crosshair: shown while the mouse is captured. */
+  setCrosshair(visible: boolean, label = ''): void {
+    this.el.crosshair.classList.toggle('on', visible)
+    this.el.chrome.classList.toggle('mouse-locked', visible)
+    this.el.crosshair.classList.toggle('target', visible && !!label)
+    if (this.changed('xhair', label)) this.el['crosshair-label'].textContent = label
+  }
+
   renderInventory(progress: GameProgress, unlocked: ComponentId[], selected: ComponentId | null): void {
     const key = `${unlocked.join()}|${selected}|${level(progress, 'supplier')}`
     if (!this.changed('inv', key)) return
-    this.el.inventory.innerHTML = unlocked
+    const families = [...new Set(unlocked.map(familyOf))]
+    const selFam = selected ? familyOf(selected) : null
+    this.el['family-row'].innerHTML = families
+      .map((f) => {
+        const members = unlocked.filter((id) => familyOf(id) === f)
+        const shown = selFam === f && selected ? selected : members[0]
+        return `
+          <button type="button" class="family-chip${selFam === f ? ' selected' : ''}" data-family="${f}"
+            title="${esc(FAMILY_LABEL[f])} (${members.length} type${members.length > 1 ? 's' : ''})">
+            ${partIcon(shown)}
+            <span>${esc(FAMILY_LABEL[f])}</span>
+            ${members.length > 1 ? `<small>${members.length}</small>` : ''}
+          </button>`
+      })
+      .join('')
+    const variants = selFam ? unlocked.filter((id) => familyOf(id) === selFam) : []
+    this.el['variant-row'].innerHTML = variants
       .map((id) => {
         const def = COMPONENT_CATALOG[id]
         return `
           <button type="button" class="part-chip${selected === id ? ' selected' : ''}" data-part="${id}"
             title="${esc(def.description)}">
-            <span class="swatch" style="--swatch:${def.swatch}"></span>
-            <span class="chip-text"><strong>${esc(def.name)}</strong><small>${formatMoney(partCost(progress, id))}</small></span>
+            ${partIcon(id)}
+            <span class="chip-text"><strong>${esc(def.variant)}</strong><small>${formatMoney(partCost(progress, id))}</small></span>
           </button>`
       })
       .join('')
+    this.onLayoutChange?.()
   }
 
   renderOrders(
@@ -353,16 +394,21 @@ export class Hud {
     if (!this.changed('orders', key)) return
     this.el['orders-list'].innerHTML = orders
       .map((o) => {
-        const t = templateFor(o)
-        const bp = blueprints[t.id]
+        const t = o.spec
+        const bp = blueprints[t.key]
+        const active = o.instanceId === activeId
         return `
-          <div class="order-card${o.instanceId === activeId ? ' active' : ''}" data-order="${o.instanceId}" role="button" tabindex="0">
+          <div class="order-card${active ? ' active' : ''}" data-order="${o.instanceId}" role="button" tabindex="0">
             <div class="order-top">
               <h3>${esc(t.title)}</h3>
               <span class="price">${formatMoney(t.price)}</span>
             </div>
-            <div class="customer">for ${esc(t.customer)} · +${t.reputationGain} rep</div>
-            <p>${esc(t.blurb)}</p>
+            <div class="customer">for ${esc(t.customer)} · +${t.rep} rep · ${t.board.w}×${t.board.h} board</div>
+            ${active ? `<p>${esc(t.blurb)}</p>` : ''}
+            <div class="bom-chips">${bomEntries(t)
+              .map(([id, n]) => `<span class="bom-chip" title="${esc(COMPONENT_CATALOG[id].name)}">${partIcon(id)}${n > 1 ? `<b>×${n}</b>` : ''}</span>`)
+              .join('')}<span class="bom-chip free" title="Resistors and jumpers are your choice">+ R</span></div>
+            ${active ? specNotes(t) : ''}
             <div class="order-foot">
               <span class="par" title="Parts + copper at list price for 3 stars">Par ${formatMoney(t.par)}${bp ? ` · best ${starString(bp.stars)}` : ''}</span>
               <button type="button" class="link-btn" data-decline="${o.instanceId}" title="Pass on this job and get another">Pass</button>
@@ -372,13 +418,23 @@ export class Hud {
       .join('')
   }
 
-  renderChecklist(validation: OrderValidation | null): void {
+  renderChecklist(validation: OrderValidation | null, hint: string | null = null): void {
     const items = validation?.checks ?? []
-    const key = items.map((c) => `${c.ok}${c.label}`).join('|')
-    if (!this.changed('checklist', key)) return
-    this.el.checklist.innerHTML = items
-      .map((c) => `<li class="${c.ok ? 'ok' : 'todo'}">${esc(c.label)}</li>`)
-      .join('')
+    const key = items.map((c) => `${c.ok}${c.label}${c.detail ?? ''}`).join('|')
+    if (this.changed('checklist', key)) {
+      this.el.checklist.innerHTML = items
+        .map(
+          (c) =>
+            `<li class="${c.ok ? 'ok' : 'todo'}">${esc(c.label)}${!c.ok && c.detail ? `<small>${esc(c.detail)}</small>` : ''}</li>`,
+        )
+        .join('')
+    }
+    if (this.changed('hint', hint ?? '')) {
+      const h = this.el['order-hint'] as HTMLDetailsElement
+      h.hidden = !hint
+      h.open = false
+      h.querySelector('p')!.textContent = hint ?? ''
+    }
   }
 
   renderQuote(q: QuoteView | null): void {
@@ -425,7 +481,7 @@ export class Hud {
     if (this.changed('line', key)) {
       root.innerHTML = `
         <div class="line-status" data-f="status"></div>
-        ${bp ? `<div class="line-job">Building <strong>${esc(TEMPLATE_BY_ID.get(bp.templateId)?.title ?? '')}</strong></div>` : ''}
+        ${bp ? `<div class="line-job">Building <strong>${esc(bp.title)}</strong></div>` : ''}
         <div class="stages">${STAGES.map((st) => `<span class="stage-dot" title="${STAGE_LABEL[st]}"><i></i></span>`).join('')}</div>
         ${stats ? `<div class="line-rate">~${formatMoney(stats.profitPerMinute)}/min · bottleneck: ${STAGE_LABEL[stats.bottleneck]}</div>` : ''}
         <div class="line-actions">
@@ -497,12 +553,11 @@ export class Hud {
       const cards = list.length
         ? list
             .map((bp) => {
-              const t = TEMPLATE_BY_ID.get(bp.templateId)
               const s = lineStats(progress, bp)
-              const sel = prod.selected === bp.templateId
+              const sel = prod.selected === bp.key
               return `
                 <div class="blueprint${sel ? ' selected' : ''}">
-                  <div class="bp-head"><strong>${esc(t?.title ?? bp.templateId)}</strong><span class="stars s${bp.stars}">${starString(bp.stars)}</span></div>
+                  <div class="bp-head"><strong>${esc(bp.title)}</strong><span class="stars s${bp.stars}">${starString(bp.stars)}</span></div>
                   <div class="bp-grid">
                     <span>Unit cost</span><b>${formatMoney(s.unitCost)}</b>
                     <span>Wholesale</span><b>${formatMoney(s.sale)}</b>
@@ -511,7 +566,7 @@ export class Hud {
                     <span>Profit</span><b class="${s.profitPerMinute >= 0 ? 'pos' : 'neg'}">${formatMoney(s.profitPerMinute)}/min</b>
                     <span>Bottleneck</span><b>${STAGE_LABEL[s.bottleneck]}</b>
                   </div>
-                  ${owned ? `<button type="button" class="${sel ? 'ghost-btn' : 'primary-btn'} small" data-produce="${bp.templateId}" ${sel ? 'disabled' : ''}>${sel ? 'In production' : 'Produce this'}</button>` : ''}
+                  ${owned ? `<button type="button" class="${sel ? 'ghost-btn' : 'primary-btn'} small" data-produce="${bp.key}" ${sel ? 'disabled' : ''}>${sel ? 'In production' : 'Produce this'}</button>` : ''}
                 </div>`
             })
             .join('')
@@ -527,20 +582,24 @@ export class Hud {
     body.innerHTML = `
       <div class="help">
         <h4>The bench</h4>
-        <p>Pick an order, then build a circuit that meets its requirements. The board is simulated live: lit LEDs glow, yellow dots show current flowing, and <b class="bad">!</b> markers flag problems.</p>
+        <p>Pick an order, then build a circuit that meets its requirements using the parts on its list. Each order keeps its own board, so you can switch between jobs freely. The board is simulated live: lit LEDs glow, yellow dots show current flowing, and <b class="bad">!</b> markers flag problems.</p>
         <ul>
-          <li><b>Place</b> (1): click a pad. <kbd>R</kbd> rotates. Click an existing part to pick it up and move it.</li>
-          <li><b>Wire</b> (2): drag across pads to lay copper. Drag back to retract.</li>
+          <li><b>Place</b> (1): pick a family in the tray, then a variant above it. Click a pad to place; <kbd>R</kbd> rotates; click a part to pick it up.</li>
+          <li><b>Wire</b> (2): drag across pads to lay copper. Drag back to retract. Copper can't cross itself — use a <b>jumper</b> to hop over.</li>
           <li><b>Erase</b> (3): click a part to remove it, drag over copper to cut it.</li>
-          <li><kbd>Q</kbd>/<kbd>E</kbd> cycle parts · <kbd>Ctrl+Z</kbd> undo · right-drag orbits · wheel zooms · <kbd>Esc</kbd> stands up.</li>
+          <li><kbd>Q</kbd>/<kbd>E</kbd> switch family · <kbd>[</kbd>/<kbd>]</kbd> switch variant · <kbd>Ctrl+Z</kbd> undo · right-drag orbits · wheel zooms · <kbd>Esc</kbd> stands up.</li>
+          <li>Parts with a padlock outline are fixed by the customer. Dark holes are mounting holes: keep clear.</li>
         </ul>
         <h4>Circuit rules</h4>
         <ul>
-          <li>Current leaves the battery's <b>+</b>, passes through your parts and must return to <b>−</b>.</li>
-          <li>LEDs only work one way: anode <b>A</b> towards +, cathode <b>K</b> towards −. Each LED needs a resistor in its loop.</li>
-          <li>A loop with nothing but copper or a switch is a short.</li>
-          <li>Capacitors block DC. Put one across the battery for filtered orders — the right way round.</li>
-          <li>A running MCU (V to +, G to −) can drive LEDs from pins 0 and 1 back to G.</li>
+          <li>Current leaves the battery's <b class="plus">+</b> (red pad), passes through your parts and must return to <b>−</b> (dark pad).</li>
+          <li>A red ring around a pad marks the pin that must face <b>+</b>: battery +, LED anode, electrolytic +, MCU V.</li>
+          <li>LED current ≈ (battery V − LED V) ÷ resistance. Red ~1.8V, yellow ~2.0V, green ~2.1V, blue ~2.9V, white ~3.0V. More than 30 mA burns an LED out.</li>
+          <li>Resistor bands read the value: brown-black-brown 100Ω, red-red-brown 220Ω, brown-black-red 1kΩ…</li>
+          <li>Batteries sag under load: a coin cell has ~10Ω inside, so it can't push much current.</li>
+          <li>Two LEDs in series need the sum of their voltages. In parallel, each wants its own resistor or they share unevenly.</li>
+          <li>Capacitors block DC. A filter cap goes across the supply (or the MCU's V/G) — electrolytics the right way round.</li>
+          <li>A running MCU (V to +, G to −, 2.4–5.5V) blinks pins 0 and 1. Drive an LED from a pin, through a resistor, back to G.</li>
         </ul>
         <h4>Business</h4>
         <p>Nothing is paid until you ship: the quote shows the cost of parts, copper and the blank board. Beat the par cost for three stars and bonus reputation. Shipped designs become blueprints that the assembly line can mass-produce.</p>
@@ -555,4 +614,33 @@ export class Hud {
     while (this.el['toast-host'].children.length > 4) this.el['toast-host'].firstElementChild?.remove()
     setTimeout(() => el.remove(), 3200)
   }
+}
+
+const FAMILY_GLYPH: Record<Family, string> = {
+  battery: 'bat',
+  resistor: 'res',
+  led: 'led',
+  capacitor: 'cap',
+  switch: 'sw',
+  buzzer: 'bz',
+  mcu: 'mcu',
+  jumper: 'jmp',
+}
+
+/** Small inline icon coloured by the part's swatch. */
+function partIcon(id: ComponentId): string {
+  const def = COMPONENT_CATALOG[id]
+  return `<span class="part-icon i-${FAMILY_GLYPH[def.family]}" style="--swatch:${def.swatch}" aria-hidden="true"><i></i></span>`
+}
+
+function specNotes(t: OrderSpec): string {
+  const notes: string[] = t.outputs.map((o) => describeOutput(o))
+  if (t.maxResistors !== undefined) notes.push(t.maxResistors === 1 ? 'Only one resistor allowed' : `At most ${t.maxResistors} resistors`)
+  if (t.matched) notes.push('All lights matched in brightness (within 20%)')
+  if (t.filter) {
+    notes.push(`${COMPONENT_CATALOG[t.filter.part].name} across the ${t.filter.across === 'mcu' ? 'MCU supply (V–G)' : 'battery'}`)
+  }
+  if (t.maxListBom !== undefined) notes.push(`Parts budget ${formatMoney(t.maxListBom)}`)
+  if (t.fixed?.length) notes.push('Some parts are already fitted')
+  return `<ul class="spec-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>`
 }

@@ -1,5 +1,6 @@
 import {
   COMPONENT_CATALOG,
+  LEGACY_PART,
   rotateOffset,
   type ComponentId,
 } from './Components.ts'
@@ -18,6 +19,8 @@ export interface PlacedComponent {
   rotation: number
   /** Absolute pin cells, in catalog pin order. */
   pinCells: GridPos[]
+  /** Placed by the customer's spec: cannot be moved or removed. */
+  locked?: boolean
 }
 
 export interface Trace {
@@ -30,6 +33,8 @@ export interface BoardState {
   height: number
   components: PlacedComponent[]
   traces: Trace[]
+  /** Mounting holes / keep-out cells (cell keys): no parts, no copper. */
+  keepOut: string[]
 }
 
 let uidCounter = 0
@@ -39,7 +44,7 @@ function nextUid(): string {
 }
 
 export function createBoard(width = 8, height = 6): BoardState {
-  return { width, height, components: [], traces: [] }
+  return { width, height, components: [], traces: [], keepOut: [] }
 }
 
 export function resetUidCounter(value = 0): void {
@@ -79,15 +84,25 @@ export function pinCellsFor(
   })
 }
 
-/** Every cell covered by a part: the bounding box of its pins. */
+/** Every cell covered by a part: its pins plus the bounding box of pins and body. */
 export function footprintCells(
   type: ComponentId,
   origin: GridPos,
   rotation: number,
 ): GridPos[] {
+  const def = COMPONENT_CATALOG[type]
   const pins = pinCellsFor(type, origin, rotation)
+  if (def.pinsOnly) return pins
   const xs = pins.map((p) => p.x)
   const ys = pins.map((p) => p.y)
+  if (def.body) {
+    const b = def.body
+    for (const [dx, dy] of [[b.x0, b.y0], [b.x1, b.y1]]) {
+      const r = rotateOffset(dx, dy, rotation)
+      xs.push(origin.x + r.dx)
+      ys.push(origin.y + r.dy)
+    }
+  }
   const cells: GridPos[] = []
   for (let x = Math.min(...xs); x <= Math.max(...xs); x++) {
     for (let y = Math.min(...ys); y <= Math.max(...ys); y++) {
@@ -95,6 +110,10 @@ export function footprintCells(
     }
   }
   return cells
+}
+
+export function isKeepOut(board: BoardState, p: GridPos): boolean {
+  return board.keepOut.includes(cellKey(p))
 }
 
 export function occupiedCells(board: BoardState): Map<string, PlacedComponent> {
@@ -124,6 +143,7 @@ export function canPlace(
   for (const p of footprintCells(type, origin, rotation)) {
     if (!inBounds(board, p)) return false
     if (occ.has(cellKey(p))) return false
+    if (isKeepOut(board, p)) return false
   }
   return true
 }
@@ -133,6 +153,7 @@ export function placeComponent(
   type: ComponentId,
   origin: GridPos,
   rotation = 0,
+  locked = false,
 ): PlacedComponent | null {
   if (!canPlace(board, type, origin, rotation)) return null
   const placed: PlacedComponent = {
@@ -142,6 +163,7 @@ export function placeComponent(
     rotation: ((rotation % 4) + 4) % 4,
     pinCells: pinCellsFor(type, origin, rotation),
   }
+  if (locked) placed.locked = true
   board.components.push(placed)
   return placed
 }
@@ -152,8 +174,9 @@ export function removeComponent(board: BoardState, uid: string): boolean {
   return board.components.length !== before
 }
 
+/** Remove everything the player added (customer-fixed parts stay). */
 export function clearBoard(board: BoardState): void {
-  board.components = []
+  board.components = board.components.filter((c) => c.locked)
   board.traces = []
 }
 
@@ -172,6 +195,7 @@ export function addTrace(
 ): Trace | null {
   if (!inBounds(board, a) || !inBounds(board, b)) return null
   if (!isAdjacent(a, b)) return null
+  if (isKeepOut(board, a) || isKeepOut(board, b)) return null
   if (hasTrace(board, a, b)) return null
   const trace = { a: { ...a }, b: { ...b } }
   board.traces.push(trace)
@@ -234,8 +258,10 @@ export interface SerializedBoard {
     type: ComponentId
     origin: GridPos
     rotation?: number
+    locked?: boolean
   }>
   traces: Trace[]
+  keepOut?: string[]
 }
 
 export function serializeBoard(board: BoardState): SerializedBoard {
@@ -247,17 +273,21 @@ export function serializeBoard(board: BoardState): SerializedBoard {
       type: c.type,
       origin: { ...c.origin },
       rotation: c.rotation,
+      ...(c.locked ? { locked: true } : {}),
     })),
     traces: board.traces.map((t) => ({ a: { ...t.a }, b: { ...t.b } })),
+    keepOut: [...board.keepOut],
   }
 }
 
 export function deserializeBoard(data: SerializedBoard): BoardState {
   const board = createBoard(data.width, data.height)
+  board.keepOut = [...(data.keepOut ?? [])]
   let maxUid = uidCounter
   for (const c of data.components) {
-    if (!COMPONENT_CATALOG[c.type]) continue
-    const placed = placeComponent(board, c.type, c.origin, c.rotation ?? 0)
+    const type = (COMPONENT_CATALOG[c.type] ? c.type : LEGACY_PART[c.type as string]) as ComponentId | undefined
+    if (!type) continue
+    const placed = placeComponent(board, type, c.origin, c.rotation ?? 0, !!c.locked)
     if (placed) {
       const num = Number(String(c.uid).replace(/\D/g, ''))
       if (!Number.isNaN(num)) maxUid = Math.max(maxUid, num)
@@ -279,5 +309,6 @@ export function cloneBoard(board: BoardState): BoardState {
       pinCells: c.pinCells.map((p) => ({ ...p })),
     })),
     traces: board.traces.map((t) => ({ a: { ...t.a }, b: { ...t.b } })),
+    keepOut: [...board.keepOut],
   }
 }

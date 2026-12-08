@@ -29,9 +29,9 @@ import {
   TRACE_WIDTH,
 } from './Scale.ts'
 
-export type HoverStyle = 'wire' | 'erase' | 'place' | null
+export type HoverStyle = 'wire' | 'erase' | 'place' | 'locked' | null
 
-const MAX_DOTS = 220
+const MAX_DOTS = 600
 const DOT_SPACING = 0.009
 const DOT_SPEED = 0.022
 
@@ -40,6 +40,9 @@ interface FlowLine {
   cum: number[]
   jump: boolean[]
   length: number
+  /** Relative current (0..1): sets dot speed. */
+  rate: number
+  phase: number
 }
 
 export class BoardView {
@@ -52,13 +55,15 @@ export class BoardView {
   private parts = new Map<string, THREE.Group>()
   private traceMeshes = new Map<string, THREE.Mesh>()
   private markers = new Map<string, THREE.Sprite>()
+  private holes: THREE.Object3D[] = []
+  private holesKey = ''
+  private locks = new Map<string, THREE.Object3D>()
   private ghosts = new Map<ComponentId, THREE.Group>()
   private activeGhost: THREE.Group | null = null
   private hoverRing: THREE.Mesh
   private hoverBox: THREE.Mesh
   private dots: THREE.InstancedMesh
   private flows: FlowLine[] = []
-  private dotPhase = 0
   private clock = 0
   private hitPlane: THREE.Mesh
   width = 8
@@ -219,6 +224,10 @@ export class BoardView {
     g.position.set(centre.x, 0, centre.z)
     g.userData.baseY = 0
     g.rotation.y = (-rotation * Math.PI) / 2
+    // Keep +/− badges reading upright whichever way the part is turned.
+    for (const child of g.children) {
+      if (child.userData.upright) child.rotation.y = (rotation * Math.PI) / 2
+    }
   }
 
   sync(board: BoardState, circuit: CircuitReport): void {
@@ -243,7 +252,48 @@ export class BoardView {
       }
       this.placePartMesh(g, c.type, c.origin, c.rotation)
       const r = circuit.parts.get(c.uid)
-      applyPartState(g, { working: !!r?.working, fault: r?.severity === 'bad' })
+      const blink = r?.mcuDriven ? (r.pins.some((p) => p.endsWith(':1')) ? 1 : 0) : undefined
+      applyPartState(g, {
+        working: !!r?.working,
+        fault: r?.severity === 'bad',
+        brightness: COMPONENT_CATALOG[c.type].family === 'led' ? (r?.brightness ?? 0) : undefined,
+        blink,
+      })
+    }
+
+    // Customer-fitted parts get a dashed brass outline.
+    const lockedNow = new Set<string>()
+    for (const c of board.components) {
+      if (!c.locked) continue
+      lockedNow.add(c.uid)
+      let o = this.locks.get(c.uid)
+      if (!o) {
+        o = lockOutline(footprintCells(c.type, c.origin, c.rotation).map((p) => this.cellToLocal(p)))
+        this.surface.add(o)
+        this.locks.set(c.uid, o)
+      }
+    }
+    for (const [uid, o] of this.locks) {
+      if (!lockedNow.has(uid)) {
+        o.removeFromParent()
+        this.locks.delete(uid)
+      }
+    }
+
+    // Mounting holes (keep-out cells): the pad is drilled out.
+    const holesKey = board.keepOut.join(';')
+    if (holesKey !== this.holesKey) {
+      this.holesKey = holesKey
+      for (const h of this.holes) h.removeFromParent()
+      this.holes = []
+      for (const k of board.keepOut) {
+        const [x, y] = k.split(',').map(Number)
+        const p = this.cellToLocal({ x, y })
+        const hole = mountingHole()
+        hole.position.set(p.x, 0, p.z)
+        this.surface.add(hole)
+        this.holes.push(hole)
+      }
     }
 
     // Traces
@@ -275,7 +325,9 @@ export class BoardView {
     }
 
     // Pads
+    const keepOut = new Set(board.keepOut)
     for (const [key, pad] of this.pads) {
+      pad.visible = !keepOut.has(key)
       pad.material = padMaterial(circuit.liveCells.has(key) ? 'live' : 'idle')
     }
 
@@ -314,7 +366,15 @@ export class BoardView {
       })
       const cum = [0]
       for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i].distanceTo(pts[i - 1]))
-      return { pts, cum, jump: f.jumps, length: cum[cum.length - 1] }
+      const old = this.flows.find((o) => o.pts.length === pts.length && o.pts[0].equals(pts[0]))
+      return {
+        pts,
+        cum,
+        jump: f.jumps,
+        length: cum[cum.length - 1],
+        rate: Math.max(0.15, Math.min(1, f.rate)),
+        phase: old?.phase ?? 0,
+      }
     })
   }
 
@@ -331,9 +391,11 @@ export class BoardView {
         if (!pin.name) continue
         const label = textSprite(pin.name, '#ffffff', 'rgba(24,30,40,0.85)')
         label.scale.setScalar(0.0055)
-        // Pin offsets relative to the part centre (MCU centre is half a cell in).
-        const cz = type === 'microcontroller' ? 0.5 : 0
-        label.position.set((pin.dx - 0.5) * CELL, 0.011, (pin.dy - cz) * CELL)
+        // Pin offsets relative to the footprint centre (the mesh origin).
+        const cells = footprintCells(type, { x: 0, y: 0 }, 0)
+        const cx = cells.reduce((a, c) => a + c.x, 0) / cells.length
+        const cy = cells.reduce((a, c) => a + c.y, 0) / cells.length
+        label.position.set((pin.dx - cx) * CELL, 0.011, (pin.dy - cy) * CELL)
         g.add(label)
       }
       this.surface.add(g)
@@ -350,7 +412,9 @@ export class BoardView {
     this.hoverRing.visible = false
     this.hoverBox.visible = false
     if (!cell || !style) return
-    if (style === 'erase' && eraseCells && eraseCells.length) {
+    if ((style === 'erase' || style === 'locked') && eraseCells && eraseCells.length) {
+      const bm = this.hoverBox.material as THREE.MeshBasicMaterial
+      bm.color.set(style === 'locked' ? 0xffc53d : 0xff4d4d)
       const xs = eraseCells.map((c) => c.x)
       const ys = eraseCells.map((c) => c.y)
       const a = this.cellToLocal({ x: Math.min(...xs), y: Math.min(...ys) })
@@ -375,14 +439,14 @@ export class BoardView {
     }
     this.hoverRing.scale.setScalar(1 + Math.sin(this.clock * 6) * 0.06)
 
-    // Current dots.
-    this.dotPhase = (this.dotPhase + dt * DOT_SPEED) % DOT_SPACING
+    // Current dots: speed follows the current in each path.
     const tmp = new THREE.Matrix4()
     const pos = new THREE.Vector3()
     let n = 0
     for (const f of this.flows) {
       if (f.length <= 0) continue
-      for (let d = this.dotPhase; d < f.length && n < MAX_DOTS; d += DOT_SPACING) {
+      f.phase = (f.phase + dt * DOT_SPEED * (0.35 + 0.9 * f.rate)) % DOT_SPACING
+      for (let d = f.phase; d < f.length && n < MAX_DOTS; d += DOT_SPACING) {
         let i = 1
         while (i < f.cum.length - 1 && f.cum[i] < d) i++
         const segLen = f.cum[i] - f.cum[i - 1]
@@ -428,4 +492,52 @@ function padMaterial(state: 'idle' | 'live'): THREE.Material {
     : cachedMat('pad', () =>
         new THREE.MeshStandardMaterial({ color: 0xd8a45e, metalness: 0.95, roughness: 0.25 }),
       )
+}
+
+function mountingHole(): THREE.Object3D {
+  const g = new THREE.Group()
+  const ring = new THREE.Mesh(
+    cachedGeo('mhole-ring', () => new THREE.RingGeometry(PAD_RADIUS * 1.1, PAD_RADIUS * 1.9, 32).rotateX(-Math.PI / 2)),
+    cachedMat('mhole-ring', () => new THREE.MeshStandardMaterial({ color: 0xc9cfd6, metalness: 1, roughness: 0.3 })),
+  )
+  ring.position.y = 0.0002
+  g.add(ring)
+  const hole = new THREE.Mesh(
+    cachedGeo('mhole', () => new THREE.CircleGeometry(PAD_RADIUS * 1.12, 28).rotateX(-Math.PI / 2)),
+    cachedMat('mhole', () => new THREE.MeshBasicMaterial({ color: 0x07080a })),
+  )
+  hole.position.y = 0.00025
+  g.add(hole)
+  const cross = new THREE.Mesh(
+    cachedGeo('mhole-x', () => new THREE.RingGeometry(PAD_RADIUS * 2.2, PAD_RADIUS * 2.45, 32).rotateX(-Math.PI / 2)),
+    cachedMat('mhole-x', () => new THREE.MeshBasicMaterial({ color: 0xf1f3e8, transparent: true, opacity: 0.7 })),
+  )
+  cross.position.y = 0.0001
+  g.add(cross)
+  return g
+}
+
+/** Brass outline around a customer-fitted part. */
+function lockOutline(cells: THREE.Vector3[]): THREE.Object3D {
+  const xs = cells.map((c) => c.x)
+  const zs = cells.map((c) => c.z)
+  const pad = CELL * 0.45
+  const x0 = Math.min(...xs) - pad
+  const x1 = Math.max(...xs) + pad
+  const z0 = Math.min(...zs) - pad
+  const z1 = Math.max(...zs) + pad
+  const pts = [
+    new THREE.Vector3(x0, 0.0006, z0),
+    new THREE.Vector3(x1, 0.0006, z0),
+    new THREE.Vector3(x1, 0.0006, z1),
+    new THREE.Vector3(x0, 0.0006, z1),
+    new THREE.Vector3(x0, 0.0006, z0),
+  ]
+  const geo = new THREE.BufferGeometry().setFromPoints(pts)
+  const line = new THREE.Line(
+    geo,
+    cachedMat('lock-line', () => new THREE.LineDashedMaterial({ color: 0xffc53d, dashSize: 0.003, gapSize: 0.002 })),
+  )
+  line.computeLineDistances()
+  return line
 }

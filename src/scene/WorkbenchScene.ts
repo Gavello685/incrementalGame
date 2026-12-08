@@ -9,7 +9,8 @@ import { CameraRig, type CameraMode, type ScreenInsets } from './CameraRig.ts'
 import { createOrganizer } from './Organizer.ts'
 import { ProductionLineView, type LineLevels } from './ProductionLineView.ts'
 import { cachedGeo, cachedMat } from './PartMeshes.ts'
-import { makeFloorTexture, makePegboardTexture, makeWoodTexture } from './textures.ts'
+import { makeWoodTexture } from './textures.ts'
+import { buildShop, type Shop } from './Shop.ts'
 import { BOARD_THICK, DESK_DEPTH, DESK_HEIGHT, DESK_WIDTH } from './Scale.ts'
 
 const DESK_TOP = DESK_HEIGHT
@@ -43,11 +44,11 @@ export class WorkbenchScene {
   private anim: BoardAnim = { kind: 'idle' }
   private clock = 0
   private host: HTMLElement
+  private shop: Shop | null = null
 
   constructor(host: HTMLElement) {
     this.host = host
-    this.scene.background = new THREE.Color(0xe4e9ef)
-    this.scene.fog = new THREE.Fog(0xe4e9ef, 7, 16)
+    this.scene.background = new THREE.Color(0x2a2f38)
 
     this.camera = new THREE.PerspectiveCamera(60, 1, 0.01, 40)
     this.renderer = new THREE.WebGLRenderer({ antialias: true })
@@ -65,10 +66,10 @@ export class WorkbenchScene {
     pmrem.dispose()
 
     this.rig = new CameraRig(this.camera, this.renderer.domElement, {
-      minX: -2.4,
-      maxX: 3.2,
+      minX: -2.65,
+      maxX: 3.95,
       minZ: 0.62,
-      maxZ: 2.8,
+      maxZ: 2.85,
     })
 
     this.buildRoom()
@@ -90,95 +91,32 @@ export class WorkbenchScene {
   // ── World building ────────────────────────────────────────────
 
   private buildRoom(): void {
-    this.scene.add(new THREE.HemisphereLight(0xf4f7ff, 0xb08a60, 0.9))
+    this.scene.add(new THREE.HemisphereLight(0xfff6ea, 0x8a6a4a, 0.75))
 
-    const sun = new THREE.DirectionalLight(0xfff0d8, 1.5)
-    sun.position.set(-2.2, 4.5, 2.6)
+    // Daylight through the front windows (walls don't block it: they cast no shadows).
+    const sun = new THREE.DirectionalLight(0xfff0d8, 1.25)
+    sun.position.set(-1.6, 4.2, 4.2)
     sun.castShadow = true
     sun.shadow.mapSize.set(2048, 2048)
-    sun.shadow.camera.left = -3
-    sun.shadow.camera.right = 4
-    sun.shadow.camera.top = 2.5
-    sun.shadow.camera.bottom = -2
+    sun.shadow.camera.left = -3.6
+    sun.shadow.camera.right = 4.6
+    sun.shadow.camera.top = 3
+    sun.shadow.camera.bottom = -3
     sun.shadow.camera.near = 1
     sun.shadow.camera.far = 12
     sun.shadow.bias = -0.0004
     sun.shadow.normalBias = 0.02
     this.scene.add(sun)
 
-    const fill = new THREE.DirectionalLight(0xbcd6ff, 0.4)
-    fill.position.set(3, 3, 1)
-    this.scene.add(fill)
-
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(14, 14),
-      new THREE.MeshStandardMaterial({ map: makeFloorTexture(), roughness: 0.9 }),
-    )
-    floor.rotation.x = -Math.PI / 2
-    floor.position.x = 0.5
-    floor.receiveShadow = true
-    this.scene.add(floor)
-
-    const wallMat = new THREE.MeshStandardMaterial({ map: makePegboardTexture(), roughness: 0.92 })
-    const wall = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 3.2), wallMat)
-    wall.position.set(0.5, 1.6, -0.95)
-    wall.receiveShadow = true
-    this.scene.add(wall)
-
-    const paint = new THREE.MeshStandardMaterial({ color: 0xe9e2d6, roughness: 0.95 })
-    const left = new THREE.Mesh(new THREE.PlaneGeometry(5, 3.2), paint)
-    left.rotation.y = Math.PI / 2
-    left.position.set(-3.3, 1.6, 1.5)
-    this.scene.add(left)
-    const right = new THREE.Mesh(new THREE.PlaneGeometry(5, 3.2), paint)
-    right.rotation.y = -Math.PI / 2
-    right.position.set(4.3, 1.6, 1.5)
-    this.scene.add(right)
-
-    const skirting = new THREE.Mesh(
-      new THREE.BoxGeometry(7.6, 0.1, 0.02),
-      new THREE.MeshStandardMaterial({ color: 0x8a6a4a, roughness: 0.7 }),
-    )
-    skirting.position.set(0.5, 0.05, -0.94)
-    this.scene.add(skirting)
-
-    // Window with a soft glow
-    const frame = new THREE.Mesh(
-      new THREE.BoxGeometry(1.2, 0.95, 0.05),
-      new THREE.MeshStandardMaterial({ color: 0xf7f3ec, roughness: 0.6 }),
-    )
-    frame.position.set(-1.6, 1.75, -0.93)
-    this.scene.add(frame)
-    const pane = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.08, 0.83),
-      new THREE.MeshBasicMaterial({ color: 0xdff0ff }),
-    )
-    pane.position.set(-1.6, 1.75, -0.9)
-    this.scene.add(pane)
-    for (const [w, h, x, y] of [[0.03, 0.83, -1.6, 1.75], [1.08, 0.03, -1.6, 1.75]] as const) {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.02), frame.material)
-      bar.position.set(x, y, -0.89)
-      this.scene.add(bar)
+    // Ceiling panels.
+    for (const [x, z] of [[0, 0.4], [2.1, 0.2], [0.4, 2.4]]) {
+      const p = new THREE.PointLight(0xfff3e0, 1.1, 6, 1.6)
+      p.position.set(x, 2.6, z)
+      this.scene.add(p)
     }
 
-    // Wall shelf with storage bins
-    const shelf = new THREE.Mesh(
-      new THREE.BoxGeometry(1.1, 0.025, 0.2),
-      new THREE.MeshStandardMaterial({ map: makeWoodTexture(), roughness: 0.6 }),
-    )
-    shelf.position.set(0.15, 1.42, -0.84)
-    shelf.castShadow = true
-    this.scene.add(shelf)
-    const binColors = [0xff6b4a, 0xffd56b, 0x2a9d8f, 0x5b8def]
-    binColors.forEach((c, i) => {
-      const bin = new THREE.Mesh(
-        new THREE.BoxGeometry(0.18, 0.12, 0.16),
-        new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }),
-      )
-      bin.position.set(-0.27 + i * 0.24, 1.495, -0.83)
-      bin.castShadow = true
-      this.scene.add(bin)
-    })
+    this.shop = buildShop()
+    this.scene.add(this.shop.root)
   }
 
   private buildDesk(): void {
@@ -490,6 +428,12 @@ export class WorkbenchScene {
     return !!hit && hit.distance < 2.2
   }
 
+  /** Is the screen centre (crosshair) over the desk? */
+  crosshairOnDesk(): boolean {
+    const rect = this.renderer.domElement.getBoundingClientRect()
+    return this.hitWorkArea(rect.left + rect.width / 2, rect.top + rect.height / 2)
+  }
+
   setGhost(type: ComponentId | null, cell: GridPos | null, rotation: number, valid: boolean): void {
     this.boardView.setGhost(type, cell, rotation, valid)
   }
@@ -510,6 +454,7 @@ export class WorkbenchScene {
 
   render(dt: number): void {
     this.clock += dt
+    this.shop?.update()
     this.rig.update(dt)
     this.boardView.update(dt)
     this.line.update(dt)

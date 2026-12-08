@@ -1,6 +1,9 @@
 import {
+  ALL_COMPONENTS,
   COMPONENT_CATALOG,
   DEFAULT_UNLOCKED,
+  FAMILY_ORDER,
+  familyOf,
   type ComponentId,
 } from './Components.ts'
 import { countTypes, type BoardState } from './Board.ts'
@@ -18,54 +21,98 @@ export interface UpgradeDef {
   maxLevel: number
   minReputation: number
   requires?: string[]
-  partId?: ComponentId
+  partIds?: ComponentId[]
 }
 
 export const UPGRADES: UpgradeDef[] = [
   // ── Parts licenses ────────────────────────────────────────────
   {
-    id: 'lic_capacitor',
+    id: 'lic_resistor_kit',
     category: 'parts',
-    name: 'Capacitors',
-    describe: () => 'Stock electrolytic caps. Opens filtered-supply orders.',
-    baseCost: 25,
+    name: 'Resistor Kit',
+    describe: () => '47Ω and 2.2kΩ resistors for finer tuning.',
+    baseCost: 30,
+    costGrowth: 1,
+    maxLevel: 1,
+    minReputation: 1,
+    partIds: ['res_47', 'res_2k2'],
+  },
+  {
+    id: 'lic_aaa',
+    category: 'parts',
+    name: 'AAA Battery Packs',
+    describe: () => '4.5V packs: enough voltage for blue and white LEDs, or two reds in series.',
+    baseCost: 45,
     costGrowth: 1,
     maxLevel: 1,
     minReputation: 2,
-    partId: 'capacitor',
+    partIds: ['bat_aaa3'],
+  },
+  {
+    id: 'lic_led_colors',
+    category: 'parts',
+    name: 'Colour LEDs',
+    describe: () => 'Yellow, blue and white LEDs. Blue and white need over 3V.',
+    baseCost: 55,
+    costGrowth: 1,
+    maxLevel: 1,
+    minReputation: 3,
+    partIds: ['led_yellow', 'led_blue', 'led_white'],
   },
   {
     id: 'lic_switch',
     category: 'parts',
     name: 'Tact Switches',
-    describe: () => 'Stock push buttons. Opens interactive orders.',
-    baseCost: 40,
+    describe: () => 'Push buttons: lamps, doorbells and logic puzzles.',
+    baseCost: 60,
     costGrowth: 1,
     maxLevel: 1,
     minReputation: 4,
-    partId: 'switch',
+    partIds: ['switch'],
+  },
+  {
+    id: 'lic_capacitor',
+    category: 'parts',
+    name: 'Capacitors',
+    describe: () => '0.1µF ceramics and 100µF electrolytics for filtered supplies.',
+    baseCost: 60,
+    costGrowth: 1,
+    maxLevel: 1,
+    minReputation: 5,
+    partIds: ['cap_cer', 'cap_elec'],
+  },
+  {
+    id: 'lic_9v',
+    category: 'parts',
+    name: '9V Batteries',
+    describe: () => '9V with a snap clip: long LED strings, but too much for an MCU.',
+    baseCost: 75,
+    costGrowth: 1,
+    maxLevel: 1,
+    minReputation: 5,
+    partIds: ['bat_9v'],
   },
   {
     id: 'lic_buzzer',
     category: 'parts',
-    name: 'Piezo Buzzers',
-    describe: () => 'Stock active buzzers. Opens chime and alarm orders.',
-    baseCost: 70,
+    name: 'Active Buzzers',
+    describe: () => 'Buzzers for chimes and alarms (2.5–6.5V).',
+    baseCost: 80,
     costGrowth: 1,
     maxLevel: 1,
-    minReputation: 8,
-    partId: 'buzzer',
+    minReputation: 6,
+    partIds: ['buzzer'],
   },
   {
     id: 'lic_mcu',
     category: 'parts',
     name: 'Tiny MCUs',
-    describe: () => 'Stock microcontrollers. Opens premium smart-device orders.',
-    baseCost: 140,
+    describe: () => 'Microcontrollers that blink outputs from their pins.',
+    baseCost: 160,
     costGrowth: 1,
     maxLevel: 1,
-    minReputation: 14,
-    partId: 'microcontroller',
+    minReputation: 11,
+    partIds: ['mcu'],
   },
   // ── Workshop ─────────────────────────────────────────────────
   {
@@ -210,11 +257,14 @@ export function level(progress: GameProgress, id: string): number {
 }
 
 export function unlockedParts(progress: GameProgress): ComponentId[] {
-  const out = [...DEFAULT_UNLOCKED]
+  const out = new Set<ComponentId>(DEFAULT_UNLOCKED)
   for (const u of UPGRADES) {
-    if (u.partId && level(progress, u.id) > 0) out.push(u.partId)
+    if (u.partIds && level(progress, u.id) > 0) for (const id of u.partIds) out.add(id)
   }
-  return out
+  // Catalog order, grouped by family.
+  return ALL_COMPONENTS.filter((id) => out.has(id)).sort(
+    (a, b) => FAMILY_ORDER.indexOf(familyOf(a)) - FAMILY_ORDER.indexOf(familyOf(b)),
+  )
 }
 
 export function orderSlots(progress: GameProgress): number {
@@ -289,7 +339,8 @@ export function partCost(progress: GameProgress, id: ComponentId): number {
 }
 
 export function blankCost(progress: GameProgress, width: number, height: number): number {
-  const base = width * height > 48 ? 3 : 2
+  const area = width * height
+  const base = area <= 30 ? 1.5 : area <= 48 ? 2 : 3
   const fab = level(progress, 'pcb_fab') > 0 ? 0.4 : 1
   return roundMoney(base * fab)
 }
@@ -315,7 +366,10 @@ export function billOfMaterials(progress: GameProgress, board: BoardState): Bom 
     unit: blank,
     total: blank,
   })
-  for (const [id, qty] of countTypes(board)) {
+  const counts = [...countTypes(board)].sort(
+    (a, b) => FAMILY_ORDER.indexOf(familyOf(a[0])) - FAMILY_ORDER.indexOf(familyOf(b[0])),
+  )
+  for (const [id, qty] of counts) {
     const unit = partCost(progress, id)
     lines.push({
       label: COMPONENT_CATALOG[id].name,

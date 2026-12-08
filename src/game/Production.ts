@@ -11,7 +11,7 @@ import {
   roundMoney,
   type GameProgress,
 } from './Economy.ts'
-import { TEMPLATE_BY_ID } from './Orders.ts'
+import type { OrderSpec } from './Orders.ts'
 
 /**
  * Every order you ship by hand becomes a blueprint. The assembly line builds
@@ -20,7 +20,11 @@ import { TEMPLATE_BY_ID } from './Orders.ts'
  */
 
 export interface Blueprint {
-  templateId: string
+  /** Product key (see OrderSpec.key). */
+  key: string
+  title: string
+  /** Retail price of the hand-shipped order. */
+  price: number
   board: SerializedBoard
   listBom: number
   stars: number
@@ -74,7 +78,7 @@ export function createProductionState(): ProductionState {
 }
 
 export function makeBlueprint(
-  templateId: string,
+  spec: OrderSpec,
   board: BoardState,
   listBom: number,
   stars: number,
@@ -82,7 +86,9 @@ export function makeBlueprint(
   let joints = 0
   for (const c of board.components) joints += COMPONENT_CATALOG[c.type].pins.length
   return {
-    templateId,
+    key: spec.key,
+    title: spec.title,
+    price: spec.price,
     board: serializeBoard(board),
     listBom,
     stars,
@@ -97,13 +103,13 @@ export function recordBlueprint(
   blueprints: Record<string, Blueprint>,
   bp: Blueprint,
 ): 'new' | 'improved' | 'kept' {
-  const prev = blueprints[bp.templateId]
+  const prev = blueprints[bp.key]
   if (!prev) {
-    blueprints[bp.templateId] = bp
+    blueprints[bp.key] = bp
     return 'new'
   }
   if (bp.listBom < prev.listBom - 1e-6) {
-    blueprints[bp.templateId] = bp
+    blueprints[bp.key] = { ...bp, title: prev.title }
     return 'improved'
   }
   return 'kept'
@@ -124,9 +130,7 @@ export function unitCost(progress: GameProgress, bp: Blueprint): number {
 }
 
 export function salePrice(progress: GameProgress, bp: Blueprint): number {
-  const t = TEMPLATE_BY_ID.get(bp.templateId)
-  const retail = t?.price ?? 10
-  return roundMoney(retail * 0.75 * (1 + 0.1 * level(progress, 'sales_rep')))
+  return roundMoney(bp.price * 0.75 * (1 + 0.1 * level(progress, 'sales_rep')))
 }
 
 export function stageTime(progress: GameProgress, bp: Blueprint, stage: Stage): number {

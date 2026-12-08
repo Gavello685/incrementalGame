@@ -22,7 +22,8 @@ const TRANSITION_TIME = 0.75
 
 /**
  * Two camera modes that blend smoothly into each other:
- * - walk:  first-person stroll around the workshop (WASD, hold RMB / V to look)
+ * - walk:  first-person stroll around the shop (click locks the mouse to look,
+ *          WASD to move, Esc frees it; RMB drag still works as a fallback)
  * - bench: seated at the desk, framing the protoboard in the free screen area
  *          between HUD panels (RMB drag orbits a little, wheel zooms)
  */
@@ -78,7 +79,30 @@ export class CameraRig {
     dom.addEventListener('wheel', this.onWheel, { passive: false })
     document.addEventListener('pointerlockchange', () => {
       this.pointerLocked = document.pointerLockElement === this.dom
+      this.onLockChange?.(this.pointerLocked)
     })
+  }
+
+  /** Fires when the mouse is captured or released. */
+  onLockChange: ((locked: boolean) => void) | null = null
+
+  isLocked(): boolean {
+    return this.pointerLocked
+  }
+
+  /** Capture the mouse for mouselook (walk mode only). */
+  lockPointer(): void {
+    if (this.mode !== 'walk' || this.pointerLocked) return
+    try {
+      // Some embeds refuse pointer lock; RMB drag still works there.
+      Promise.resolve(this.dom.requestPointerLock()).catch(() => {})
+    } catch {
+      /* ignore */
+    }
+  }
+
+  unlockPointer(): void {
+    if (this.pointerLocked) document.exitPointerLock()
   }
 
   setViewport(w: number, h: number): void {
@@ -142,15 +166,8 @@ export class CameraRig {
     this.keys.add(e.code)
     if (e.code === 'KeyH' || e.code === 'Home') this.resetView()
     if (e.code === 'KeyV' && this.mode === 'walk') {
-      if (this.pointerLocked) document.exitPointerLock()
-      else {
-        try {
-          // Some embeds refuse pointer lock; fall back to right-drag look.
-          Promise.resolve(this.dom.requestPointerLock()).catch(() => {})
-        } catch {
-          /* ignore */
-        }
-      }
+      if (this.pointerLocked) this.unlockPointer()
+      else this.lockPointer()
     }
     if (this.mode === 'bench' && isMoveKey(e.code)) this.onWalkAway?.()
   }

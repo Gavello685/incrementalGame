@@ -21,11 +21,16 @@ npm run build   # type-check + production build
 
 ## How to play
 
-1. **Walk** around the workshop. Click the desk or press **E** to sit down: the camera
-   zooms in on the protoboard.
-2. Pick an **order** (left panel). Its requirements are checked live as you build.
-3. **Place** parts from the tray, then switch to **Wire** and *drag* across pads to
-   draw copper. Dragging back over a trace you just drew retracts it.
+1. **Walk** around the shop. Click once to capture the mouse and look around; click the
+   desk (or press **E**) to sit down and the camera zooms in on the protoboard.
+2. Pick an **order** (left panel). Each one has a **parts list** you must use exactly
+   (resistors and jumpers are your choice), output targets such as "lit at 4–20 mA",
+   and sometimes extra rules: one resistor only, matched brightness, a filter cap,
+   parts fitted by the customer, mounting holes to route around. Requirements are
+   checked live, and every order keeps its own board so you can switch freely.
+3. **Place** parts from the tray (pick a family, then a variant above it), then switch to
+   **Wire** and *drag* across pads to draw copper. Dragging back retracts it. Copper
+   can't cross itself, so use a **jumper** to hop over a trace.
 4. Nothing costs money while you experiment. The **Quote** panel shows the bill of
    materials, the customer price, your profit and a star rating against par.
    Animated dots show where current flows; `!` and `?` markers flag faults and idle parts.
@@ -38,23 +43,36 @@ npm run build   # type-check + production build
 7. Progress saves automatically to `localStorage`, and the line keeps earning for up
    to 4 hours while you're away.
 
+### Parts
+
+| Family     | Variants                                                         |
+| ---------- | ---------------------------------------------------------------- |
+| Battery    | 3V coin cell (≈10Ω inside), 4.5V 3×AAA pack, 9V                   |
+| Resistor   | 47Ω, 100Ω, 220Ω, 470Ω, 1kΩ, 2.2kΩ (colour-banded)                  |
+| LED        | Red 1.8V, Yellow 2.0V, Green 2.1V, Blue 2.9V, White 3.0V          |
+| Capacitor  | 0.1µF ceramic (either way), 100µF electrolytic (polar)            |
+| Other      | Jumper wire, tact switch, active buzzer, tiny MCU                 |
+
 ### Circuit rules
 
-- Current flows from the battery's **+** pin back to its **−** pin through parts.
-- LEDs are polarised and need a **resistor** in their loop, or they burn out.
-- A loop with no resistance is a **short**, and nothing on the board will work.
-- Switches gate whatever is behind them; capacitors across the rail filter it.
-- Microcontroller IO pins can drive LEDs and buzzers like a little battery.
+- The board is solved as a real DC circuit: batteries sag under load, LEDs drop their
+  forward voltage, current ≈ (battery V − LED V) ÷ resistance.
+- A **red ring** around a pad marks the pin that faces **+** (battery +, LED anode,
+  electrolytic +, MCU V); a dark ring faces **−**.
+- LEDs light from ~2 mA and burn out above 30 mA. A loop with no resistance is a short.
+- Switches are tested pressed and released, so "while pressed", AND and OR wiring all count.
+- A running MCU (2.4–5.5V) blinks its pins 0 and 1; the 9V will fry it.
 
 ## Controls
 
 | Where       | Input                       | Action                                   |
 | ----------- | --------------------------- | ---------------------------------------- |
 | Walking     | WASD / arrows (Shift runs)  | Move                                     |
-| Walking     | Hold right mouse, or **V**  | Look around (V toggles mouse lock)       |
-| Walking     | **E** / click desk          | Sit at the bench                         |
+| Walking     | Click (mouse locks)         | Look around; **Esc** frees the mouse     |
+| Walking     | Click desk / **E**          | Sit at the bench (aim with the crosshair)|
 | Bench       | **1** / **2** / **3**       | Place / Wire / Erase                     |
-| Bench       | **Q** / **E**               | Previous / next part                     |
+| Bench       | **Q** / **E**               | Previous / next part family              |
+| Bench       | **[** / **]** (Shift+Q/E)   | Previous / next variant                  |
 | Bench       | **R**                       | Rotate part                              |
 | Bench       | Ctrl/Cmd+**Z**              | Undo                                     |
 | Bench       | Right-drag / wheel          | Orbit / zoom the board                   |
@@ -67,9 +85,11 @@ In Place mode, clicking a placed part picks it back up.
 
 ## Code map
 
-- `src/game/`: pure game logic with no Three.js (`Circuit.ts` simulator, `Board.ts`,
-  `Orders.ts`, `Economy.ts`, `Production.ts`) plus `logic.check.ts` tests.
-- `src/scene/`: Three.js scene: camera rig, board view, part models, production line,
-  procedural textures.
+- `src/game/`: pure game logic with no Three.js (`Circuit.ts` nodal DC solver,
+  `Board.ts`, `Orders.ts` handmade puzzles + procedural order generator, `Economy.ts`,
+  `Production.ts`) plus `logic.check.ts` tests with a reference layout for every
+  handmade order.
+- `src/scene/`: Three.js scene: camera rig, the shop room (`Shop.ts`), board view, part
+  models, production line, procedural textures.
 - `src/ui/`: DOM HUD and styles.
-- `src/save/`: versioned save/load (migrates the old `pcb-workbench-v1` save).
+- `src/save/`: versioned save/load (migrates v2 and the old `pcb-workbench-v1` saves).

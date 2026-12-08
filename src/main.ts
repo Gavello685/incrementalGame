@@ -2,10 +2,11 @@ import './ui/styles.css'
 import {
   addTrace,
   canPlace,
+  clearBoard,
   componentAt,
-  createBoard,
   deserializeBoard,
   footprintCells,
+  isKeepOut,
   placeComponent,
   removeComponent,
   removeTrace,
@@ -17,7 +18,7 @@ import {
   type GridPos,
   type SerializedBoard,
 } from './game/Board.ts'
-import { COMPONENT_CATALOG, type ComponentId } from './game/Components.ts'
+import { COMPONENT_CATALOG, familyOf, type ComponentId, type Family } from './game/Components.ts'
 import { analyzeCircuit, segmentKey, type CircuitReport } from './game/Circuit.ts'
 import {
   benchBoardSize,
@@ -35,9 +36,10 @@ import {
   type GameProgress,
 } from './game/Economy.ts'
 import {
+  boardForSpec,
   createOrder,
   pickNextOrder,
-  templateFor,
+  TEMPLATE_BY_KEY,
   validateOrder,
   type ActiveOrder,
   type OrderValidation,
@@ -62,14 +64,18 @@ if (!app) throw new Error('#app missing')
 // ── State ──────────────────────────────────────────────────────
 
 let progress: GameProgress = createProgress()
-let board: BoardState = createBoard()
 let orders: ActiveOrder[] = []
 let activeOrderId: string | null = null
+let board: BoardState = boardForSpec(TEMPLATE_BY_KEY.get('first_light')!)
+let boardOrderId: string | null = null
 let blueprints: Record<string, Blueprint> = {}
 let prod: ProductionState = createProductionState()
+let recent: string[] = []
 
 let tool: Tool = 'place'
-let selectedPart: ComponentId = 'battery'
+let selectedPart: ComponentId = 'bat_coin'
+/** Last variant picked in each family, so switching families remembers it. */
+const familyPick = new Map<Family, ComponentId>()
 let rotation = 0
 let screenMode: ScreenMode = 'walk'
 let hoverCell: GridPos | null = null
@@ -91,27 +97,28 @@ let stroke: Stroke | null = null
 
 const hud = new Hud(app, {
   onSelectPart: (id) => selectPart(id),
+  onSelectFamily: (f) => selectFamily(f),
   onTool: (t) => setTool(t),
   onRotate: () => rotate(),
   onUndo: () => undo(),
   onClear: () => {
-    if (!board.components.length && !board.traces.length) return
+    if (!board.components.some((c) => !c.locked) && !board.traces.length) return
     pushUndo()
-    const { w, h } = benchBoardSize(progress)
-    board = createBoard(w, h)
+    clearBoard(board)
     refresh()
     hud.toast('Board cleared — Ctrl+Z to undo')
   },
   onShip: () => ship(),
   onSelectOrder: (id) => {
     activeOrderId = id
+    loadActiveBoard()
     refresh()
   },
   onDeclineOrder: (id) => declineOrder(id),
   onBuy: (id) => buy(id),
-  onProduce: (templateId) => {
-    prod.selected = templateId
-    hud.toast(`Line now building ${templateFor({ instanceId: '', templateId }).title}`, 'good')
+  onProduce: (key) => {
+    prod.selected = key
+    hud.toast(`Line now building ${blueprints[key]?.title ?? key}`, 'good')
     persist()
   },
   onToggleLine: () => {
@@ -134,6 +141,7 @@ const hud = new Hud(app, {
 const scene = new WorkbenchScene(hud.getThreeHost())
 scene.rig.onWalkAway = () => setScreenMode('walk')
 hud.onLayoutChange = () => requestAnimationFrame(updateInsets)
+scene.rig.onLockChange = () => updateStatus()
 
 function updateInsets(): void {
   scene.setInsets(hud.measureInsets())
@@ -145,31 +153,50 @@ function activeOrder(): ActiveOrder | null {
   return orders.find((o) => o.instanceId === activeOrderId) ?? orders[0] ?? null
 }
 
+function poolContext() {
+  return { rep: progress.reputation, unlocked: unlockedParts(progress), board: benchBoardSize(progress) }
+}
+
 function ensureOrders(): void {
-  const unlocked = unlockedParts(progress)
   while (orders.length < orderSlots(progress)) {
-    if (progress.boardsShipped === 0 && !orders.some((o) => o.templateId === 'nightlight')) {
-      orders.push(createOrder('nightlight'))
-      continue
+    let o: ActiveOrder
+    if (progress.boardsShipped === 0 && !orders.some((x) => x.spec.key === 'first_light')) {
+      o = createOrder(TEMPLATE_BY_KEY.get('first_light')!)
+    } else if (progress.boardsShipped === 1 && !recent.includes('soft_glow') && !orders.some((x) => x.spec.key === 'soft_glow')) {
+      o = createOrder(TEMPLATE_BY_KEY.get('soft_glow')!)
+    } else {
+      o = pickNextOrder(poolContext(), [...recent.slice(-6), ...orders.map((x) => x.spec.key)])
     }
-    orders.push(pickNextOrder(progress.reputation, unlocked, orders.map((o) => o.templateId)))
+    orders.push(o)
+    recent.push(o.spec.key)
+    if (recent.length > 12) recent.shift()
   }
   if (!orders.some((o) => o.instanceId === activeOrderId)) {
     activeOrderId = orders[0]?.instanceId ?? null
   }
+  loadActiveBoard()
 }
 
-function resizeBoardIfEmpty(): void {
-  const { w, h } = benchBoardSize(progress)
-  if ((board.width !== w || board.height !== h) && !board.components.length && !board.traces.length) {
-    board = createBoard(w, h)
-  }
+/** Keep the board in step with the selected order (each order has its own draft). */
+function loadActiveBoard(): void {
+  const order = activeOrder()
+  if (!order || order.instanceId === boardOrderId) return
+  stashBoard()
+  board = order.draft ? deserializeBoard(order.draft) : boardForSpec(order.spec)
+  boardOrderId = order.instanceId
+  undoStack = []
+  stroke = null
+}
+
+function stashBoard(): void {
+  const prev = orders.find((o) => o.instanceId === boardOrderId)
+  if (prev) prev.draft = serializeBoard(board)
 }
 
 function buildQuote(): QuoteView | null {
   const order = activeOrder()
   if (!order) return null
-  const t = templateFor(order)
+  const t = order.spec
   const bom = billOfMaterials(progress, board)
   const list = listPriceBom(board)
   const profit = roundMoney(t.price - bom.total)
@@ -198,12 +225,12 @@ function buildQuote(): QuoteView | null {
 function refresh(): void {
   circuit = analyzeCircuit(board)
   const order = activeOrder()
-  validation = order ? validateOrder(board, templateFor(order), circuit) : null
+  validation = order ? validateOrder(board, order.spec, circuit) : null
   scene.syncBoard(board, circuit)
   scene.setUnlockedParts(unlockedParts(progress))
   scene.setShippedCount(progress.boardsShipped)
   hud.renderOrders(orders, order?.instanceId ?? null, blueprints)
-  hud.renderChecklist(validation)
+  hud.renderChecklist(validation, order?.spec.hint ?? null)
   hud.renderQuote(buildQuote())
   hud.renderInventory(progress, unlockedParts(progress), selectedPart)
   hud.renderStats(progress)
@@ -211,7 +238,8 @@ function refresh(): void {
 }
 
 function persist(): void {
-  saveGame(buildSavePayload({ progress, board, orders, activeOrderId, blueprints, production: prod }))
+  stashBoard()
+  saveGame(buildSavePayload({ progress, orders, activeOrderId, blueprints, production: prod, recent }))
 }
 
 function pushUndo(snapshot: SerializedBoard = serializeBoard(board)): void {
@@ -256,14 +284,31 @@ function setTool(t: Tool): void {
 function selectPart(id: ComponentId): void {
   if (!unlockedParts(progress).includes(id)) return
   selectedPart = id
+  familyPick.set(familyOf(id), id)
   setTool('place')
   hud.renderInventory(progress, unlockedParts(progress), selectedPart)
+  updateStatus()
 }
 
-function cyclePart(dir: number): void {
+function selectFamily(f: Family): void {
+  const list = unlockedParts(progress).filter((id) => familyOf(id) === f)
+  if (!list.length) return
+  const remembered = familyPick.get(f)
+  selectPart(remembered && list.includes(remembered) ? remembered : list[0])
+}
+
+/** Q/E: step through families. Shift+Q/E (or [ ]): step through variants. */
+function cyclePart(dir: number, withinFamily = false): void {
   const list = unlockedParts(progress)
-  const i = list.indexOf(selectedPart)
-  selectPart(list[(i + dir + list.length) % list.length])
+  if (withinFamily) {
+    const fam = list.filter((id) => familyOf(id) === familyOf(selectedPart))
+    const i = fam.indexOf(selectedPart)
+    selectPart(fam[(i + dir + fam.length) % fam.length])
+    return
+  }
+  const fams = [...new Set(list.map(familyOf))]
+  const i = fams.indexOf(familyOf(selectedPart))
+  selectFamily(fams[(i + dir + fams.length) % fams.length])
 }
 
 function rotate(): void {
@@ -281,7 +326,7 @@ function updateHoverVisuals(): void {
     const occupant = componentAt(board, hoverCell)
     if (occupant) {
       scene.setGhost(null, null, 0, true)
-      scene.setHover(hoverCell, 'erase', footprintCells(occupant.type, occupant.origin, occupant.rotation))
+      scene.setHover(hoverCell, occupant.locked ? 'locked' : 'erase', footprintCells(occupant.type, occupant.origin, occupant.rotation))
     } else {
       scene.setGhost(selectedPart, hoverCell, rotation, canPlace(board, selectedPart, hoverCell, rotation))
       scene.setHover(null, null)
@@ -294,7 +339,7 @@ function updateHoverVisuals(): void {
     const occupant = componentAt(board, hoverCell)
     scene.setHover(
       hoverCell,
-      'erase',
+      occupant?.locked ? 'locked' : 'erase',
       occupant ? footprintCells(occupant.type, occupant.origin, occupant.rotation) : null,
     )
   }
@@ -302,7 +347,11 @@ function updateHoverVisuals(): void {
 
 function updateStatus(): void {
   if (screenMode === 'walk') {
-    hud.setStatus('Click the desk or press E to sit down and build')
+    hud.setStatus(
+      scene.rig.isLocked()
+        ? 'WASD to walk · click the desk to sit · Esc frees the mouse'
+        : 'Click to look around · click the desk or press E to sit down',
+    )
     return
   }
   if (hoverCell) {
@@ -310,7 +359,21 @@ function updateStatus(): void {
     if (occupant) {
       const r = circuit.parts.get(occupant.uid)
       const name = COMPONENT_CATALOG[occupant.type].name
-      hud.setStatus(`${name}: ${r?.message ?? ''}${tool === 'place' ? ' · click to pick up' : tool === 'erase' ? ' · click to remove' : ''}`)
+      const pinIdx = occupant.pinCells.findIndex((p) => sameCell(p, hoverCell!))
+      const pinName = pinIdx >= 0 ? COMPONENT_CATALOG[occupant.type].pins[pinIdx].name : ''
+      const pin = pinName ? ` [pin ${pinName}]` : ''
+      const action = occupant.locked
+        ? ' · fixed by the customer'
+        : tool === 'place'
+          ? ' · click to pick up'
+          : tool === 'erase'
+            ? ' · click to remove'
+            : ''
+      hud.setStatus(`${name}${pin}: ${r?.message ?? ''}${action}`)
+      return
+    }
+    if (isKeepOut(board, hoverCell)) {
+      hud.setStatus('Mounting hole — no parts or copper here')
       return
     }
   }
@@ -332,7 +395,13 @@ canvas.style.touchAction = 'none'
 canvas.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0) return
   if (screenMode === 'walk') {
-    if (scene.hitWorkArea(ev.clientX, ev.clientY)) setScreenMode('bench')
+    // While the mouse is locked, aim with the crosshair at the screen centre.
+    const locked = scene.rig.isLocked()
+    const rect = canvas.getBoundingClientRect()
+    const x = locked ? rect.left + rect.width / 2 : ev.clientX
+    const y = locked ? rect.top + rect.height / 2 : ev.clientY
+    if (scene.hitWorkArea(x, y)) setScreenMode('bench')
+    else if (!locked) scene.rig.lockPointer()
     return
   }
   const cell = scene.pickCell(ev.clientX, ev.clientY)
@@ -342,6 +411,10 @@ canvas.addEventListener('pointerdown', (ev) => {
 
   if (tool === 'place') {
     const occupant = componentAt(board, cell)
+    if (occupant?.locked) {
+      hud.toast('That part is fixed by the customer’s design', 'warn')
+      return
+    }
     if (occupant) {
       pushUndo()
       removeComponent(board, occupant.uid)
@@ -354,6 +427,11 @@ canvas.addEventListener('pointerdown', (ev) => {
     if (!canPlace(board, selectedPart, cell, rotation)) {
       hud.toast('That part doesn’t fit there — try rotating (R)', 'warn')
       return
+    }
+    const fam = familyOf(selectedPart)
+    const spec = activeOrder()?.spec
+    if (spec && fam !== 'resistor' && fam !== 'jumper' && !spec.bom[selectedPart]) {
+      hud.toast(`${COMPONENT_CATALOG[selectedPart].name} isn’t on this job’s parts list`, 'warn')
     }
     pushUndo()
     placeComponent(board, selectedPart, cell, rotation)
@@ -372,7 +450,7 @@ canvas.addEventListener('pointerdown', (ev) => {
 
 canvas.addEventListener('pointermove', (ev) => {
   if (screenMode === 'walk') {
-    canvas.style.cursor = scene.hitWorkArea(ev.clientX, ev.clientY) ? 'pointer' : 'default'
+    if (!scene.rig.isLocked()) canvas.style.cursor = scene.hitWorkArea(ev.clientX, ev.clientY) ? 'pointer' : 'grab'
     return
   }
   canvas.style.cursor = 'crosshair'
@@ -400,7 +478,9 @@ window.addEventListener('pointerup', (ev) => {
   if (s.kind === 'erase' && s.path.length === 1) {
     // A click (no drag) removes the part under the cursor, or the copper on a bare pad.
     const occupant = componentAt(board, s.path[0])
-    if (occupant) {
+    if (occupant?.locked) {
+      hud.toast('That part is fixed by the customer’s design', 'warn')
+    } else if (occupant) {
       removeComponent(board, occupant.uid)
       s.changed = true
     } else if (removeTracesAt(board, s.path[0]) > 0) {
@@ -466,6 +546,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyB') {
     hud.toggleDrawer()
+    if (hud.isDrawerOpen()) scene.rig.unlockPointer()
     return
   }
   if (screenMode === 'walk') {
@@ -476,8 +557,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Digit2') setTool('wire')
   if (e.code === 'Digit3') setTool('erase')
   if (e.code === 'KeyR') rotate()
-  if (e.code === 'KeyQ') cyclePart(-1)
-  if (e.code === 'KeyE') cyclePart(1)
+  if (e.code === 'KeyQ') cyclePart(-1, e.shiftKey)
+  if (e.code === 'KeyE') cyclePart(1, e.shiftKey)
+  if (e.code === 'BracketLeft') cyclePart(-1, true)
+  if (e.code === 'BracketRight') cyclePart(1, true)
 })
 
 // ── Business actions ───────────────────────────────────────────
@@ -485,15 +568,11 @@ window.addEventListener('keydown', (e) => {
 function declineOrder(id: string): void {
   const gone = orders.find((o) => o.instanceId === id)
   if (!gone) return
+  if (boardOrderId === id) boardOrderId = null
   orders = orders.filter((o) => o.instanceId !== id)
-  const replacement = pickNextOrder(
-    progress.reputation,
-    unlockedParts(progress),
-    [gone.templateId, ...orders.map((o) => o.templateId)],
-  )
-  orders.push(replacement)
-  if (activeOrderId === id) activeOrderId = replacement.instanceId
-  hud.toast(`Passed on ${templateFor(gone).title}`)
+  if (activeOrderId === id) activeOrderId = null
+  ensureOrders()
+  hud.toast(`Passed on ${gone.spec.title}`)
   refresh()
   persist()
 }
@@ -501,7 +580,7 @@ function declineOrder(id: string): void {
 function ship(): void {
   const order = activeOrder()
   if (!order || shipping) return
-  const t = templateFor(order)
+  const t = order.spec
   const v = validateOrder(board, t)
   if (!v.ok) {
     hud.toast(v.problem ?? 'Requirements not met', 'warn')
@@ -516,11 +595,11 @@ function ship(): void {
   const stars = starsFor(list, t.par)
   const profit = roundMoney(t.price - bom.total)
   progress.cash = roundMoney(progress.cash + profit)
-  progress.reputation += t.reputationGain + (stars - 1)
+  progress.reputation += t.rep + (stars - 1)
   progress.boardsShipped += 1
 
-  const result = recordBlueprint(blueprints, makeBlueprint(t.id, board, list, stars))
-  if (level(progress, 'production_line') > 0 && !prod.selected) prod.selected = t.id
+  const result = recordBlueprint(blueprints, makeBlueprint(t, board, list, stars))
+  if (level(progress, 'production_line') > 0 && !prod.selected) prod.selected = t.key
   const bpNote =
     result === 'new' ? ' · blueprint saved' : result === 'improved' ? ' · blueprint improved' : ''
   hud.toast(
@@ -531,12 +610,10 @@ function ship(): void {
   shipping = true
   orders = orders.filter((o) => o.instanceId !== order.instanceId)
   activeOrderId = null
-  ensureOrders()
+  boardOrderId = null
   hud.renderQuote(null)
   scene.playShip(() => {
-    const { w, h } = benchBoardSize(progress)
-    board = createBoard(w, h)
-    undoStack = []
+    ensureOrders()
     shipping = false
     refresh()
   })
@@ -549,25 +626,26 @@ function buy(id: string): void {
   hud.toast(res.message, res.ok ? 'good' : 'warn')
   if (!res.ok) return
   const def = UPGRADE_BY_ID.get(id)
-  if (def?.partId) selectPart(def.partId)
+  if (def?.partIds?.length) selectPart(def.partIds[0])
   if (id === 'production_line') {
     prod.selected = prod.selected ?? Object.keys(blueprints)[0] ?? null
   }
   ensureOrders()
-  resizeBoardIfEmpty()
   refresh()
   persist()
 }
 
 function hardReset(): void {
   progress = createProgress()
-  board = createBoard()
   orders = []
   activeOrderId = null
+  boardOrderId = null
+  recent = []
   blueprints = {}
   prod = createProductionState()
   undoStack = []
-  selectedPart = 'battery'
+  selectedPart = 'bat_coin'
+  familyPick.clear()
   rotation = 0
   ensureOrders()
   setTool('place')
@@ -591,11 +669,11 @@ function boot(): void {
   if (data) {
     const restored = restoreFromSave(data)
     progress = restored.progress
-    board = restored.board
     orders = restored.orders
     activeOrderId = restored.activeOrderId
     blueprints = restored.blueprints
     prod = restored.production
+    recent = restored.recent
     const away = (Date.now() - data.savedAt) / 1000
     const off = offlineEarnings(progress, prod, blueprints, away)
     if (off.cash > 0) {
@@ -608,7 +686,6 @@ function boot(): void {
       )
     }
   }
-  resizeBoardIfEmpty()
   ensureOrders()
   setTool('place')
   hud.setScreenMode('walk')
@@ -646,6 +723,12 @@ function frame(now: number): void {
     updateInsets()
   }
 
+  if (screenMode === 'walk' && scene.rig.isLocked()) {
+    hud.setCrosshair(true, scene.crosshairOnDesk() ? 'Click to sit' : '')
+  } else {
+    hud.setCrosshair(false)
+  }
+
   scene.render(dt)
   requestAnimationFrame(frame)
 }
@@ -667,10 +750,11 @@ window.__bb = {
     cash: progress.cash,
     reputation: progress.reputation,
     shipped: progress.boardsShipped,
-    order: activeOrder()?.templateId,
+    order: activeOrder()?.spec.key,
     parts: board.components.length,
     traces: board.traces.length,
     valid: validation?.ok,
+    problem: validation?.problem,
     mode: screenMode,
   }),
   sit: () => setScreenMode('bench'),
@@ -681,18 +765,28 @@ window.__bb = {
     progress.reputation += rep
     refresh()
   },
-  order: (templateId: string) => {
-    const o = createOrder(templateId)
+  order: (key: string) => {
+    const t = TEMPLATE_BY_KEY.get(key)
+    if (!t) return false
+    stashBoard()
+    const o = createOrder(t)
     orders = [o, ...orders].slice(0, Math.max(1, orderSlots(progress)))
     activeOrderId = o.instanceId
+    boardOrderId = null
+    loadActiveBoard()
     refresh()
+    return true
   },
-  layout: (parts: Array<[ComponentId, number, number, number]>, traces: Array<[[number, number], [number, number]]>) => {
+  orders: () => orders.map((o) => ({ id: o.instanceId, key: o.spec.key, title: o.spec.title })),
+  layout: (parts: Array<[ComponentId, number, number, number]>, paths: Array<Array<[number, number]>>) => {
     pushUndo()
-    const { w, h } = benchBoardSize(progress)
-    board = createBoard(w, h)
+    clearBoard(board)
     for (const [type, x, y, r] of parts) placeComponent(board, type, { x, y }, r)
-    for (const [[ax, ay], [bx, by]] of traces) addTrace(board, { x: ax, y: ay }, { x: bx, y: by })
+    for (const path of paths) {
+      for (let i = 1; i < path.length; i++) {
+        addTrace(board, { x: path[i - 1][0], y: path[i - 1][1] }, { x: path[i][0], y: path[i][1] })
+      }
+    }
     refresh()
   },
   buy: (id: string) => buy(id),

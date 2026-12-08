@@ -23,13 +23,19 @@ function labelMaterial(text: string): THREE.Material {
   })
 }
 
-/** ~28×16cm clear parts organizer; locked bins have a frosted lid. */
+/** Clear parts organizer, one bin per part variant; locked bins have a frosted lid. */
 export function createOrganizer(unlocked: ComponentId[]): THREE.Group {
   const root = new THREE.Group()
   root.name = 'organizer'
 
+  const cols = 5
+  const rows = Math.ceil(ALL_COMPONENTS.length / cols)
+  const binW = 0.048
+  const gap = 0.006
+  const trayW = cols * (binW + gap) + gap
+  const trayD = rows * (binW + gap) + gap
   const tray = new THREE.Mesh(
-    cachedGeo('org-tray', () => new THREE.BoxGeometry(0.29, 0.018, 0.165)),
+    cachedGeo(`org-tray-${cols}x${rows}`, () => new THREE.BoxGeometry(trayW, 0.018, trayD)),
     cachedMat('org-tray', () =>
       new THREE.MeshPhysicalMaterial({ color: 0xdfe7ef, roughness: 0.3, transparent: true, opacity: 0.92 }),
     ),
@@ -39,11 +45,8 @@ export function createOrganizer(unlocked: ComponentId[]): THREE.Group {
   tray.receiveShadow = true
   root.add(tray)
 
-  const cols = 4
-  const binW = 0.062
-  const gap = 0.008
   const startX = -((cols - 1) * (binW + gap)) / 2
-  const rowZ = [-0.034, 0.034]
+  const startZ = -((rows - 1) * (binW + gap)) / 2
   const wellOpen = cachedMat('org-well', () => new THREE.MeshStandardMaterial({ color: 0xf4f7fb, roughness: 0.55 }))
   const wellLocked = cachedMat('org-well-locked', () => new THREE.MeshStandardMaterial({ color: 0xcfd6df, roughness: 0.6 }))
   const lidMat = cachedMat('org-lid', () =>
@@ -54,32 +57,35 @@ export function createOrganizer(unlocked: ComponentId[]): THREE.Group {
     const col = i % cols
     const row = Math.floor(i / cols)
     const x = startX + col * (binW + gap)
-    const z = rowZ[row]
+    const z = startZ + row * (binW + gap)
     const open = unlocked.includes(id)
+    const def = COMPONENT_CATALOG[id]
 
-    const well = new THREE.Mesh(cachedGeo('org-bin', () => new THREE.BoxGeometry(binW, 0.022, binW)), open ? wellOpen : wellLocked)
-    well.position.set(x, 0.02, z)
+    const well = new THREE.Mesh(cachedGeo('org-bin2', () => new THREE.BoxGeometry(binW, 0.02, binW)), open ? wellOpen : wellLocked)
+    well.position.set(x, 0.019, z)
     well.castShadow = true
     root.add(well)
 
-    const label = new THREE.Mesh(cachedGeo('org-label', () => new THREE.PlaneGeometry(0.05, 0.016)), labelMaterial(COMPONENT_CATALOG[id].short))
-    label.position.set(x, 0.032, z + binW / 2 - 0.004)
+    const label = new THREE.Mesh(cachedGeo('org-label2', () => new THREE.PlaneGeometry(0.04, 0.013)), labelMaterial(def.short))
+    label.position.set(x, 0.03, z + binW / 2 - 0.003)
     label.rotation.x = -0.4
     root.add(label)
 
     if (!open) {
-      const lid = new THREE.Mesh(cachedGeo('org-lid', () => new THREE.BoxGeometry(binW * 0.94, 0.003, binW * 0.94)), lidMat)
-      lid.position.set(x, 0.032, z)
+      const lid = new THREE.Mesh(cachedGeo('org-lid2', () => new THREE.BoxGeometry(binW * 0.94, 0.003, binW * 0.94)), lidMat)
+      lid.position.set(x, 0.03, z)
       root.add(lid)
       return
     }
 
-    const count = id === 'resistor' || id === 'led' ? 3 : id === 'microcontroller' ? 1 : 2
+    const big = def.family === 'battery' || def.family === 'mcu'
+    const count = big ? 1 : def.family === 'resistor' || def.family === 'led' ? 3 : 2
+    const scale = id === 'bat_aaa3' || id === 'bat_9v' ? 0.55 : big ? 0.8 : 0.9
     for (let n = 0; n < count; n++) {
       const part = createBinPartMesh(id)
-      part.scale.setScalar(id === 'microcontroller' ? 0.9 : 1.1)
-      part.position.set(x + (n - (count - 1) / 2) * 0.016, 0.03, z + (n % 2) * 0.012 - 0.006)
-      part.rotation.y = n * 0.6 + i * 0.3
+      part.scale.setScalar(scale)
+      part.position.set(x + (n - (count - 1) / 2) * 0.012, 0.029, z + (n % 2) * 0.01 - 0.005)
+      part.rotation.y = big ? 0.2 : n * 0.6 + i * 0.3
       root.add(part)
     }
   })
