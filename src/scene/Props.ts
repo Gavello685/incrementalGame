@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { lcdTexture, openSignTexture } from './shopTextures.ts'
 
 /**
@@ -55,8 +56,8 @@ const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z)
 export function buildDeskChair(): THREE.Group {
   const g = new THREE.Group()
   g.name = 'desk-chair'
-  const fabric = std(0x3a414b, 0.92)
-  const shell = std(0x23272d, 0.5)
+  const fabric = std(0x6d7a8a, 0.92)
+  const shell = std(0x464d57, 0.5)
   const accent = std(0xff6b4a, 0.55)
 
   // Five-star base: tapered legs from a hub, twin-wheel casters.
@@ -358,18 +359,101 @@ export function buildPegboardTools(z: number): THREE.Group {
     ].map(([a, b]) => new THREE.Vector2(a, b)),
     24,
   )
-  ;[0xe5484d, 0xf2c14e, 0x2f7bff, 0x35a96a, 0xd8c093, 0xe07a5f, 0x9aa1ad].forEach((c, i) => {
+  const lid = std(0x2b3038, 0.4)
+  JAR_CONTENTS.forEach((kind, i) => {
     const jx = -0.92 + i * 0.15
     const jar = mesh(jarGeo, glass, g, jx, 1.11, z + 0.05)
     jar.userData.noAO = true
-    // Loose parts inside: a heap rather than a solid plug.
-    const heap = mesh(new THREE.SphereGeometry(0.027, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), std(c, 0.55), g, jx, 1.115, z + 0.05)
-    heap.scale.y = 1.3
-    mesh(new THREE.CylinderGeometry(0.027, 0.027, 0.02, 16), std(c, 0.55), g, jx, 1.12, z + 0.05)
-    mesh(new THREE.CylinderGeometry(0.029, 0.029, 0.014, 24), std(0x2b3038, 0.4), g, jx, 1.202, z + 0.05)
+    jar.renderOrder = 2
+    const pile = buildPartPile(kind, 26 + (i % 3) * 4, 0.021, 0.04, 100 + i)
+    pile.position.set(jx, 1.116, z + 0.05)
+    g.add(pile)
+    mesh(new THREE.CylinderGeometry(0.029, 0.029, 0.014, 24), lid, g, jx, 1.202, z + 0.05)
   })
   shadows(g)
   for (const o of g.children) if ((o as THREE.Mesh).material === glass) o.castShadow = false
+  g.traverse((o) => {
+    if (o.userData.pile) o.traverse((c) => (c.castShadow = false))
+  })
+  return g
+}
+
+// ── Jars of parts ────────────────────────────────────────────────
+
+type PartKind = 'led-red' | 'led-yellow' | 'led-blue' | 'led-green' | 'resistor' | 'electrolytic' | 'ceramic'
+const JAR_CONTENTS: PartKind[] = ['led-red', 'led-yellow', 'led-blue', 'led-green', 'resistor', 'electrolytic', 'ceramic']
+
+function seeded(seed: number): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+const leadMat = std(0xc9ced4, 0.3, 1)
+let partGeos: Record<string, THREE.BufferGeometry> | null = null
+/** Geometry for one part of each kind, split by material, built once (parts are a touch over life size). */
+function partGeometry(): Record<string, THREE.BufferGeometry> {
+  if (partGeos) return partGeos
+  const leg = (x: number, len: number) => new THREE.CylinderGeometry(0.00045, 0.00045, len, 3).translate(x, -len / 2, 0)
+  const ledBody = mergeGeometries([
+    new THREE.CylinderGeometry(0.0034, 0.0034, 0.0012, 10).translate(0, 0.0006, 0),
+    new THREE.CylinderGeometry(0.0029, 0.0029, 0.0048, 10).translate(0, 0.0036, 0),
+    new THREE.SphereGeometry(0.0029, 10, 4, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 0.006, 0),
+  ].map((x) => (x.index ? x.toNonIndexed() : x)))!
+  const ledLegs = mergeGeometries([leg(-0.0012, 0.02), leg(0.0012, 0.017)])!
+  const resBody = mergeGeometries([
+    new THREE.CapsuleGeometry(0.0019, 0.0055, 2, 8).rotateZ(Math.PI / 2),
+  ])!
+  const resBands = mergeGeometries([-0.0022, -0.0008, 0.0006, 0.0024].map((x) => new THREE.CylinderGeometry(0.00205, 0.00205, 0.0007, 8).rotateZ(Math.PI / 2).translate(x, 0, 0)))!
+  const resLegs = new THREE.CylinderGeometry(0.00045, 0.00045, 0.03, 3).rotateZ(Math.PI / 2)
+  const capBody = new THREE.CylinderGeometry(0.0034, 0.0034, 0.009, 12).translate(0, 0.0045, 0)
+  const capTop = new THREE.CylinderGeometry(0.0031, 0.0031, 0.0004, 12).translate(0, 0.0091, 0)
+  const capLegs = mergeGeometries([leg(-0.0012, 0.012), leg(0.0012, 0.01)])!
+  const ceramicBody = new THREE.SphereGeometry(0.0028, 10, 6).scale(1, 1.05, 0.45).translate(0, 0.0028, 0)
+  partGeos = { ledBody, ledLegs, resBody, resBands, resLegs, capBody, capTop, capLegs, ceramicBody }
+  return partGeos
+}
+
+/**
+ * A loose heap of one kind of part, piled inside a jar of `radius` up to
+ * `height`. Origin on the jar floor.
+ */
+function buildPartPile(kind: PartKind, count: number, radius: number, height: number, seed: number): THREE.Group {
+  const r = seeded(seed)
+  const geo = partGeometry()
+  const g = new THREE.Group()
+  g.userData.pile = true
+  const ledColor: Record<string, number> = { 'led-red': 0xe0302a, 'led-yellow': 0xf2c330, 'led-blue': 0x3d7bff, 'led-green': 0x2fb35e }
+  const bodyMats: Record<string, THREE.Material> = {}
+  const body = (c: number, rough = 0.3) => (bodyMats[c] ??= std(c, rough))
+  for (let i = 0; i < count; i++) {
+    const part = new THREE.Group()
+    if (kind.startsWith('led')) {
+      part.add(new THREE.Mesh(geo.ledBody, body(ledColor[kind], 0.22)))
+      part.add(new THREE.Mesh(geo.ledLegs, leadMat))
+    } else if (kind === 'resistor') {
+      part.add(new THREE.Mesh(geo.resBody, body(r() < 0.75 ? 0xd9c08e : 0x6f9fc9, 0.55)))
+      part.add(new THREE.Mesh(geo.resBands, body(0x7a2a1d, 0.6)))
+      part.add(new THREE.Mesh(geo.resLegs, leadMat))
+    } else if (kind === 'electrolytic') {
+      part.add(new THREE.Mesh(geo.capBody, body(r() < 0.7 ? 0x1f3f8a : 0x1c1f24, 0.4)))
+      part.add(new THREE.Mesh(geo.capTop, leadMat))
+      part.add(new THREE.Mesh(geo.capLegs, leadMat))
+    } else {
+      part.add(new THREE.Mesh(geo.ceramicBody, body(0xd9902a, 0.45)))
+      part.add(new THREE.Mesh(geo.capLegs, leadMat))
+    }
+    // Pile: more parts low down, a rounded heap on top.
+    const t = i / count
+    const a = r() * Math.PI * 2
+    const rad = Math.sqrt(r()) * radius * (1 - 0.35 * t)
+    const y = 0.003 + height * Math.pow(t, 0.8) * (1 - 0.5 * (rad / radius) ** 2)
+    part.position.set(Math.cos(a) * rad, y, Math.sin(a) * rad)
+    part.rotation.set(r() * Math.PI * 2, r() * Math.PI * 2, r() * Math.PI * 2)
+    g.add(part)
+  }
   return g
 }
 

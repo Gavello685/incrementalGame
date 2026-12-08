@@ -14,9 +14,10 @@ import {
 
 /**
  * The street outside the shop windows, built in 3D: pavements and kerbs,
- * a road with a zebra crossing, and a terrace of shops opposite with
- * recessed sash windows, shopfronts, fascia signs and awnings, plus trees,
- * lamp posts and a few parked cars.
+ * a road with a zebra crossing, and a terrace opposite: mostly houses
+ * (arched front doors with fanlights, steps, bay or sash windows, railings)
+ * with a café, a bakery and a florist among them, plus trees, lamp posts
+ * and a few parked cars.
  *
  * Everything outside is unlit (MeshBasicMaterial) with simple daylight
  * baked into vertex colours. The room's sun shines in from behind these
@@ -36,18 +37,26 @@ const X_MAX = 78
 
 interface Part {
   mat: THREE.Material
-  geoms: THREE.BufferGeometry[]
   /** World-space UV tile size (m), or null to keep the geometry's own UVs. */
   tile: number | null
 }
 
-/** Collects geometry by material, bakes lighting, then merges each material into one mesh. */
+/**
+ * Collects geometry by material, bakes lighting, then merges each material
+ * into one mesh per stretch of street (CHUNK m), so the stretches out of
+ * view are culled instead of drawn.
+ */
+const CHUNK = 14
+/** Beyond this |x| buildings drop their fine detail (railings, panels, flowers). */
+const FAR_X = 26
 class Batch {
   private parts = new Map<string, Part>()
+  private chunks = new Map<string, THREE.BufferGeometry[]>()
+  private box = new THREE.Box3()
 
   define(key: string, map: THREE.Texture | null, tile: number | null, side: THREE.Side = THREE.FrontSide): void {
     const mat = new THREE.MeshBasicMaterial({ vertexColors: true, map, side })
-    this.parts.set(key, { mat, geoms: [], tile })
+    this.parts.set(key, { mat, tile })
   }
 
   has(key: string): boolean {
@@ -69,18 +78,25 @@ class Batch {
     }
     g.morphAttributes = {}
     g.clearGroups()
-    part.geoms.push(g)
+    this.box.setFromBufferAttribute(g.attributes.position as THREE.BufferAttribute)
+    const chunk = Math.floor(((this.box.min.x + this.box.max.x) / 2 - X_MIN) / CHUNK)
+    const ck = `${key}#${chunk}`
+    let list = this.chunks.get(ck)
+    if (!list) this.chunks.set(ck, (list = []))
+    list.push(g)
   }
 
   build(): THREE.Group {
     const out = new THREE.Group()
-    for (const [key, p] of this.parts) {
-      if (!p.geoms.length) continue
-      const merged = mergeGeometries(p.geoms)
+    for (const [ck, geoms] of this.chunks) {
+      const key = ck.split('#')[0]
+      const p = this.parts.get(key)!
+      const merged = mergeGeometries(geoms)
       if (!merged) throw new Error(`street: could not merge ${key}`)
-      for (const g of p.geoms) g.dispose()
+      for (const g of geoms) g.dispose()
+      merged.computeBoundingSphere()
       const mesh = new THREE.Mesh(merged, p.mat)
-      mesh.name = `street-${key}`
+      mesh.name = `street-${ck}`
       mesh.userData.noAO = true
       mesh.matrixAutoUpdate = false
       out.add(mesh)
@@ -206,23 +222,35 @@ export function buildStreet(zWall: number): THREE.Group {
   const brickTints = [0xffffff, 0xf1e2da, 0xd7b9ad]
   const trimCols = [0xf4f1ea, 0xf4f1ea, 0x2f3d36, 0x26313f]
   const accents = [0x2f5d62, 0x7a2e2e, 0x243447, 0x2e4a3a, 0x5b3a5e, 0x1f2328, 0x9a6a2a, 0x8a4b3c]
-  const names = ['Bakery', 'Books', 'Café', 'Florist', 'Records', 'Hardware', 'Tailor', 'Deli', 'Bicycles', 'Tea Room', 'Pharmacy', 'Frames']
+  const doorCols = [0x2f5d62, 0x7a2e2e, 0x243447, 0x2e4a3a, 0xd9a22a, 0x5b3a5e, 0x1f2328, 0x3f7f8c, 0xb8563c]
+  // The few shops, by a point on the street each one covers.
+  const shops: Array<[number, string]> = [[0.3, 'Café'], [17, 'Bakery'], [-15, 'Florist']]
   const signGroup = new THREE.Group()
+  let cafeX = 0
   let x = X_MIN
   let bi = 0
   let lastAccent = -1
+  let lastDoor = -1
   while (x < X_MAX) {
-    const w = 5.6 + Math.floor(r() * 6) * 0.6
+    let w = 4.8 + Math.floor(r() * 4) * 0.45
+    const shop = shops.find(([sx]) => sx >= x && sx < x + 6.4)
+    if (shop) {
+      w = 6.4
+      if (shop[1] === 'Café') cafeX = x + w / 2
+    }
     building(b, signGroup, r, x, w, front, {
-      storeys: 2 + Math.floor(r() * 2.6),
-      brick: r() < 0.4,
+      storeys: 2 + Math.floor(r() * 2.2),
+      brick: r() < 0.45,
       color: stuccoCols[Math.floor(r() * stuccoCols.length)],
       brickTint: brickTints[Math.floor(r() * brickTints.length)],
       trim: trimCols[Math.floor(r() * trimCols.length)],
       accent: (lastAccent = pickOther(accents, lastAccent, r)),
-      name: names[bi % names.length],
-      awning: r() < 0.6 ? Math.floor(r() * awnings.length) : -1,
-      shop: SHOP_KIND[names[bi % names.length]] ?? 0,
+      door: (lastDoor = pickOther(doorCols, lastDoor, r)),
+      bay: r() < 0.55,
+      house: !shop,
+      name: shop?.[1] ?? '',
+      awning: shop ? Math.floor(r() * awnings.length) : -1,
+      shop: shop ? (SHOP_KIND[shop[1]] ?? 0) : 0,
       seed: bi,
     })
     x += w
@@ -235,11 +263,11 @@ export function buildStreet(zWall: number): THREE.Group {
     [6.6, zWall + 1.7, 1.1],
     [-17, zWall + 1.7, 1.05],
     [18, zWall + 1.7, 0.95],
-    [-11.5, front - 1.2, 1.1],
-    [2.4, front - 1.2, 1.0],
-    [13.5, front - 1.2, 1.15],
-    [-24, front - 1.2, 1.0],
-    [25, front - 1.2, 1.05],
+    [-11.5, farKerb + 0.6, 1.1],
+    [2.4, farKerb + 0.6, 1.0],
+    [13.5, farKerb + 0.6, 1.15],
+    [-25, farKerb + 0.6, 1.0],
+    [25, farKerb + 0.6, 1.05],
   ] as const) {
     tree(b, r, tx, tz, s)
   }
@@ -258,11 +286,11 @@ export function buildStreet(zWall: number): THREE.Group {
     b.add('plain', new THREE.CylinderGeometry(0.07, 0.08, 0.85, 12), 0x2f3d36, at(bx, PAVE_Y + 0.42, farKerb + 0.3))
     b.add('plain', new THREE.CylinderGeometry(0.085, 0.085, 0.06, 12), 0xc9a24a, at(bx, PAVE_Y + 0.72, farKerb + 0.3))
   }
-  bench(b, 7.8, front - 0.9)
-  bench(b, -14.2, front - 0.9)
+  // Café tables are out of scope; a bench and planters outside will do.
+  bench(b, cafeX + 1.4, front - 0.9)
   bin(b, 9.3, farKerb + 0.45)
   bin(b, 12.6, nearKerb - 0.4)
-  for (const px of [-1.0, 0.0]) planter(b, r, px + 6.0, front - 0.55)
+  for (const px of [-2.6, -1.6]) planter(b, r, cafeX + px, front - 0.5)
 
   car(b, -4.0, roadZ1 - 1.15, 0x9fc4c9, 0)
   car(b, 8.6, roadZ1 - 1.15, 0xd8553f, Math.PI)
@@ -273,6 +301,8 @@ export function buildStreet(zWall: number): THREE.Group {
   g.add(signGroup)
   g.add(sky())
   g.name = 'street'
+  // Already merged per material and stretch; keep mergeStatic away from it.
+  g.userData.dynamic = true
   return g
 }
 
@@ -297,6 +327,10 @@ interface Style {
   awning: number
   shop: number
   seed: number
+  /** A house rather than a shop: door with fanlight and steps, bay or sash windows. */
+  house: boolean
+  door: number
+  bay: boolean
 }
 
 const GROUND_H = 3.7
@@ -318,10 +352,12 @@ function building(b: Batch, signs: THREE.Group, r: () => number, x0: number, w: 
   const base = -0.15
   const outline = new THREE.Shape()
   outline.moveTo(0, base)
-  outline.lineTo(shopL, base)
-  outline.lineTo(shopL, shopTop)
-  outline.lineTo(shopR, shopTop)
-  outline.lineTo(shopR, base)
+  if (!st.house) {
+    outline.lineTo(shopL, base)
+    outline.lineTo(shopL, shopTop)
+    outline.lineTo(shopR, shopTop)
+    outline.lineTo(shopR, base)
+  }
   outline.lineTo(w, base)
   outline.lineTo(w, H)
   outline.lineTo(0, H)
@@ -330,26 +366,48 @@ function building(b: Batch, signs: THREE.Group, r: () => number, x0: number, w: 
   const n = Math.max(2, Math.floor(w / 1.85))
   const ww = 0.92
   const windows: Array<{ cx: number; y0: number; h: number }> = []
+  // The slab is turned to face the street, which mirrors it: a hole cut at
+  // slab x lands at facade x = w − x.
+  const addWindow = (cx: number, y0: number, h: number) => {
+    windows.push({ cx, y0, h })
+    cx = w - cx
+    const hole = new THREE.Path()
+    hole.moveTo(cx - ww / 2, y0)
+    hole.lineTo(cx - ww / 2, y0 + h)
+    hole.lineTo(cx + ww / 2, y0 + h)
+    hole.lineTo(cx + ww / 2, y0)
+    hole.closePath()
+    outline.holes.push(hole)
+  }
+  // A house's ground floor: the door to one side, a bay or sash windows beside it.
+  const doorLeftH = st.seed % 2 === 0
+  const doorCx = doorLeftH ? 1.0 : w - 1.0
+  const regionL = doorLeftH ? 1.85 : 0.35
+  const regionR = doorLeftH ? w - 0.35 : w - 1.85
+  const regionC = (regionL + regionR) / 2
+  if (st.house) {
+    const hx = w - doorCx
+    const hole = new THREE.Path()
+    hole.moveTo(hx - 0.55, 0.4)
+    hole.lineTo(hx + 0.55, 0.4)
+    hole.lineTo(hx + 0.55, 2.45)
+    hole.absarc(hx, 2.45, 0.55, 0, Math.PI, false)
+    hole.lineTo(hx - 0.55, 0.4)
+    outline.holes.push(hole)
+    if (!st.bay) {
+      const k = regionR - regionL >= 2.6 ? 2 : 1
+      for (let i = 0; i < k; i++) addWindow(regionL + ((regionR - regionL) * (i + 0.5)) / k, 1.0, 1.75)
+    }
+  }
   for (let f = 1; f < st.storeys; f++) {
     const top = f === st.storeys - 1
     const h = top ? 1.4 : 1.62
     const y0 = GROUND_H + (f - 1) * UPPER_H + 0.78
-    for (let i = 0; i < n; i++) {
-      const cx = (w * (i + 0.5)) / n
-      windows.push({ cx, y0, h })
-      const hole = new THREE.Path()
-      hole.moveTo(cx - ww / 2, y0)
-      hole.lineTo(cx - ww / 2, y0 + h)
-      hole.lineTo(cx + ww / 2, y0 + h)
-      hole.lineTo(cx + ww / 2, y0)
-      hole.closePath()
-      outline.holes.push(hole)
-    }
+    for (let i = 0; i < n; i++) addWindow((w * (i + 0.5)) / n, y0, h)
   }
   const slab = new THREE.ExtrudeGeometry(outline, { depth: FACADE_D, bevelEnabled: false })
   // Extruded along +z from 0 with its front cap at z = depth. Turned to face
-  // the shop (−z), that cap lands on the building line. The turn mirrors x,
-  // which is harmless: the openings are symmetric.
+  // the shop (−z), that cap lands on the building line (holes were cut mirrored).
   slab.translate(0, 0, -FACADE_D)
   b.add(wallKey, slab, wallCol, at(x0 + w, 0, front, Math.PI))
   // Mass behind the facade (its sides show where the roofline steps).
@@ -389,7 +447,7 @@ function building(b: Batch, signs: THREE.Group, r: () => number, x0: number, w: 
       b.add('plain', boxG(ww + 0.3, 0.1, 0.04), trim, at(cx, win.y0 + win.h + 0.05, front - 0.02))
     }
     // The odd window box with flowers.
-    if ((i + st.seed) % 5 === 0) {
+    if ((i + st.seed) % 5 === 0 && Math.abs(cx) < FAR_X) {
       b.add('plain', boxG(ww, 0.16, 0.18), 0x7a5a40, at(cx, win.y0 + 0.08, front - 0.14))
       for (let k = 0; k < 7; k++) {
         const fl = new THREE.IcosahedronGeometry(0.07 + r() * 0.03, 0)
@@ -406,6 +464,11 @@ function building(b: Batch, signs: THREE.Group, r: () => number, x0: number, w: 
   b.add('plain', boxG(w, 0.07, FACADE_D + 0.12), trim, at(X(w / 2), H + 0.035, front + FACADE_D / 2 - 0.06))
   // Downpipe at the party wall.
   b.add('plain', new THREE.CylinderGeometry(0.045, 0.045, H - GROUND_H - 0.6, 8), 0x2b3038, at(X(0.12), (GROUND_H + H - 0.6) / 2, front - 0.07))
+
+  if (st.house) {
+    houseFront(b, X, w, front, st, trim, wallKey, wallCol, doorCx, regionC, Math.min(2.7, regionR - regionL - 0.1))
+    return
+  }
 
   // ── Shopfront ──
   const accent = st.accent
@@ -497,6 +560,132 @@ function building(b: Batch, signs: THREE.Group, r: () => number, x0: number, w: 
   }
 }
 
+/**
+ * The ground floor of a house: an arched doorway with a panelled door and
+ * fanlight up three stone steps, a canted bay window (or the sash windows
+ * already cut in the facade), and a low wall with railings and a gate.
+ */
+function houseFront(
+  b: Batch,
+  X: (lx: number) => number,
+  w: number,
+  front: number,
+  st: Style,
+  trim: number,
+  wallKey: string,
+  wallCol: number,
+  doorCx: number,
+  bayCx: number,
+  bayW: number,
+): void {
+  const zs = front + FACADE_D - 0.08
+  const dx = X(doorCx)
+  const stone = 0xd8d2c6
+  // Far down the street, in the fog, the small stuff isn't worth its triangles.
+  const far = Math.abs(X(w / 2)) > FAR_X
+  // Threshold, door with raised panels, letter plate and knob.
+  b.add('plain', boxG(1.1, 0.05, FACADE_D), stone, at(dx, 0.4, front + FACADE_D / 2))
+  b.add('plain', boxG(1.04, 2.0, 0.06), st.door, at(dx, 1.42, zs), 0.95)
+  if (!far) {
+    for (const [py, ph] of [[0.85, 0.62], [1.85, 0.72]] as const) {
+      for (const s of [-1, 1]) b.add('plain', boxG(0.34, ph, 0.03), st.door, at(dx + s * 0.22, py, zs - 0.04), 1.12)
+    }
+  }
+  b.add('plain', boxG(0.26, 0.06, 0.03), 0xd4a94a, at(dx, 1.32, zs - 0.045), 1.3)
+  b.add('plain', new THREE.SphereGeometry(0.04, 10, 8), 0xd4a94a, at(dx, 1.62, zs - 0.06), 1.3)
+  // Fanlight: transom bar, half-round glass, radiating glazing bars.
+  b.add('plain', boxG(1.1, 0.08, 0.1), trim, at(dx, 2.45, zs - 0.01))
+  const fan = new THREE.CircleGeometry(0.55, 18, 0, Math.PI)
+  const fuv = fan.attributes.uv
+  for (let k = 0; k < fuv.count; k++) fuv.setX(k, fuv.getX(k) / 4)
+  fan.rotateY(Math.PI)
+  b.add('glass', fan, 0xe6e2d8, at(dx, 2.49, zs + 0.02), 1.15)
+  for (let i = 1; i < (far ? 0 : 6); i++) {
+    const bar = boxG(0.025, 0.54, 0.03).translate(0, 0.27, 0)
+    b.add('plain', bar, trim, at(dx, 2.49, zs - 0.01, 0, 0, (i / 6) * Math.PI - Math.PI / 2))
+  }
+  // Doorcase: pilasters, an arched moulding and a keystone.
+  for (const s of [-1, 1]) b.add('plain', boxG(0.16, 2.1, 0.07), trim, at(dx + s * 0.66, 1.45, front - 0.035))
+  b.add('plain', new THREE.TorusGeometry(0.63, 0.06, 4, 18, Math.PI), trim, at(dx, 2.45, front - 0.02))
+  b.add('plain', boxG(0.18, 0.24, 0.1), trim, at(dx, 3.07, front - 0.05))
+  // Steps
+  for (let k = 0; k < 3; k++) {
+    const top = 0.4 - 0.15 * k
+    b.add('plain', boxG(1.4, top - PAVE_Y, 0.3 * (k + 1)), stone, at(dx, (top + PAVE_Y) / 2, front - 0.15 * (k + 1)), 1 - k * 0.03)
+  }
+
+  // Canted bay window
+  if (st.bay) {
+    const bw = bayW
+    const depth = 0.6
+    const fw = bw - 2 * depth
+    const cx = X(bayCx)
+    const plan = (grow: number) => {
+      const sh = new THREE.Shape()
+      sh.moveTo(-bw / 2 - grow, 0)
+      sh.lineTo(bw / 2 + grow, 0)
+      sh.lineTo(fw / 2 + grow * 0.6, depth + grow)
+      sh.lineTo(-fw / 2 - grow * 0.6, depth + grow)
+      sh.closePath()
+      return sh
+    }
+    const prism = (grow: number, h: number) => new THREE.ExtrudeGeometry(plan(grow), { depth: h, bevelEnabled: false }).rotateX(-Math.PI / 2)
+    b.add(wallKey, prism(0, 1.05), wallCol, at(cx, PAVE_Y, front))
+    b.add('plain', prism(0.04, 0.06), trim, at(cx, 1.0, front))
+    b.add('plain', prism(0.08, 0.16), trim, at(cx, 2.6, front))
+    b.add('plain', prism(-0.02, 0.14), 0x5d646b, at(cx, 2.76, front), 0.9)
+    const side = Math.hypot(depth, depth)
+    const faces: Array<[number, number, number, number]> = [
+      [cx, front - depth, fw, 0],
+      [cx - (bw + fw) / 4, front - depth / 2, side, Math.PI / 4],
+      [cx + (bw + fw) / 4, front - depth / 2, side, -Math.PI / 4],
+    ]
+    faces.forEach(([fx, fz, fwid, ry], i) => {
+      const m = at(fx, 0, fz, ry)
+      const part = (g: THREE.BufferGeometry, c: number, key: string, lx: number, ly: number, lz: number, shade = 1) =>
+        b.add(key, g, c, m.clone().multiply(at(lx, ly, lz)), shade)
+      const glass = new THREE.PlaneGeometry(fwid - 0.06, 1.56)
+      const v = (st.seed + i * 3) % 4
+      const uv = glass.attributes.uv
+      for (let k = 0; k < uv.count; k++) uv.setX(k, (v + uv.getX(k)) / 4)
+      glass.rotateY(Math.PI)
+      part(glass, 0xffffff, 'glass', 0, 1.82, 0.02, 1.25)
+      const frame = st.brick ? 0xf6f2ea : trim
+      part(boxG(fwid, 0.06, 0.06), frame, 'plain', 0, 1.09, 0)
+      part(boxG(fwid, 0.06, 0.06), frame, 'plain', 0, 2.57, 0)
+      part(boxG(fwid, 0.05, 0.07), frame, 'plain', 0, 1.9, -0.005)
+      part(boxG(0.03, 1.5, 0.04), frame, 'plain', 0, 1.82, 0)
+      for (const s of [-1, 1]) part(boxG(0.07, 1.56, 0.07), frame, 'plain', s * (fwid / 2 - 0.02), 1.82, 0)
+    })
+  }
+
+  // Low wall with railings and a gate gap at the steps.
+  const rz = front - 1.15
+  const iron = 0x1f2328
+  const gap0 = doorCx - 0.75
+  const gap1 = doorCx + 0.75
+  for (const [a, c] of [[0, gap0], [gap1, w]] as const) {
+    const len = c - a
+    if (len < 0.1) continue
+    const mx = X((a + c) / 2)
+    b.add(wallKey, boxG(len, 0.36, 0.24), wallCol, at(mx, PAVE_Y + 0.18, rz), 0.95)
+    b.add('plain', boxG(len, 0.06, 0.3), stone, at(mx, PAVE_Y + 0.39, rz))
+    if (far) continue
+    b.add('plain', boxG(len, 0.035, 0.035), iron, at(mx, PAVE_Y + 1.08, rz))
+    const bars = Math.floor(len / 0.13)
+    for (let i = 0; i <= bars; i++) {
+      const bx = X(a + 0.03 + ((len - 0.06) * i) / bars)
+      b.add('plain', boxG(0.022, 0.72, 0.022), iron, at(bx, PAVE_Y + 0.78, rz))
+      b.add('plain', new THREE.ConeGeometry(0.022, 0.07, 4), iron, at(bx, PAVE_Y + 1.15, rz))
+    }
+  }
+  for (const px of [gap0, gap1]) {
+    b.add(wallKey, boxG(0.34, 0.95, 0.34), wallCol, at(X(px), PAVE_Y + 0.475, rz), 0.95)
+    b.add('plain', boxG(0.42, 0.08, 0.42), stone, at(X(px), PAVE_Y + 0.99, rz))
+    if (!far) b.add('plain', new THREE.SphereGeometry(0.11, 8, 5), stone, at(X(px), PAVE_Y + 1.13, rz))
+  }
+}
+
 function tree(b: Batch, r: () => number, x: number, z: number, s: number): void {
   const trunk = 0x6e5a48
   b.add('plain', new THREE.CylinderGeometry(0.1 * s, 0.16 * s, 2.9 * s, 10), trunk, at(x, PAVE_Y + 1.45 * s, z))
@@ -515,7 +704,7 @@ function tree(b: Batch, r: () => number, x: number, z: number, s: number): void 
     const rad = i === 0 ? 1.25 * s : (0.7 + r() * 0.45) * s
     const d = i === 0 ? 0 : (0.75 + r() * 0.5) * s
     const y = PAVE_Y + (i === 0 ? 4.3 : 3.6 + r() * 1.3) * s
-    const g = new THREE.IcosahedronGeometry(rad, 2)
+    const g = new THREE.IcosahedronGeometry(rad, 1)
     const pos = g.attributes.position
     const seed = r() * 10
     for (let k = 0; k < pos.count; k++) {
@@ -622,8 +811,9 @@ function sky(): THREE.Mesh {
     col.set([c.r, c.g, c.b], i * 3)
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3))
-  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }))
-  m.renderOrder = -1
+  // Opaque and the farthest thing in the scene, so it is drawn last and the
+  // depth test skips every pixel a building already covers.
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false }))
   m.userData.noAO = true
   m.name = 'sky'
   return m

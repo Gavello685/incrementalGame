@@ -794,4 +794,16 @@ window.__bb = {
   view: (x: number, z: number, yaw: number, pitch: number) => scene.rig.setWalkPose(x, z, yaw, pitch),
   drawer: (open: boolean) => hud.toggleDrawer(open),
   quality: (q: 0 | 1 | 2) => scene.setQuality(q),
+  /** Draw calls, triangles and object counts for the last frame. */
+  _s: scene,
+  stats: () => {
+    let meshes = 0
+    let lights = 0
+    scene.scene.traverse((o) => {
+      if ((o as { isMesh?: boolean }).isMesh) meshes++
+      if ((o as { isLight?: boolean }).isLight) lights++
+    })
+    const i = scene.renderer.info
+    return { calls: i.render.calls, triangles: i.render.triangles, geometries: i.memory.geometries, textures: i.memory.textures, programs: i.programs?.length, meshes, lights }
+  },
 }

@@ -421,19 +421,6 @@ export function ohmsLawTexture(): THREE.CanvasTexture {
 }
 
 /** Little product labels for the stock boxes on the shelves. */
-export function boxLabelTexture(text: string): THREE.CanvasTexture {
-  return paint(256, 128, (ctx) => {
-    ctx.fillStyle = '#fbf7ee'
-    ctx.fillRect(0, 0, 256, 128)
-    ctx.strokeStyle = '#243447'
-    ctx.lineWidth = 4
-    ctx.strokeRect(6, 6, 244, 116)
-    ctx.fillStyle = '#243447'
-    ctx.textAlign = 'center'
-    ctx.font = 'bold 42px sans-serif'
-    ctx.fillText(text, 128, 80)
-  })
-}
 
 // ── Street ──────────────────────────────────────────────────────
 

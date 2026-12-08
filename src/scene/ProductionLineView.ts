@@ -430,6 +430,11 @@ export class ProductionLineView {
     }
   }
 
+  /** Is anything on the line moving (so its shadows need refreshing)? */
+  get animating(): boolean {
+    return this.built.visible && (this.units.size > 0 || this.stageBusy.some(Boolean))
+  }
+
   update(dt: number): void {
     if (!this.built.visible) return
     this.clock += dt

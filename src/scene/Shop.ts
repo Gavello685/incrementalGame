@@ -1,9 +1,7 @@
 import * as THREE from 'three'
-import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js'
 import { makePegboardTexture, makeWoodTexture } from './textures.ts'
 import {
   blindTexture,
-  boxLabelTexture,
   clockFaceTexture,
   ohmsLawTexture,
   plankTexture,
@@ -15,10 +13,11 @@ import {
 } from './shopTextures.ts'
 import { buildDeskChair, buildOpenSign, buildPegboardTools, buildPothos, buildSucculent } from './Props.ts'
 import { buildStreet } from './Street.ts'
+import { buildArmchair, buildBookStack, buildLowBookcase, buildRadiator, buildShelving } from './Furniture.ts'
 
 /**
  * The workshop around the desk: plank floor and rug, plaster walls with a
- * wainscot, two deep-set windows (roller blinds, radiators) onto a 3D
+ * wainscot, two deep-set windows (roller blinds, a radiator, a bookcase) onto a 3D
  * street (Street.ts), a door, shelving with a trailing plant, a reading
  * nook, a desk chair and a pegboard of tools (Props.ts), posters, a
  * whiteboard and a clock.
@@ -46,7 +45,6 @@ const std = (color: number, roughness = 0.7, metalness = 0, extra: THREE.MeshSta
   new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra })
 
 export function buildShop(): Shop {
-  RectAreaLightUniformsLib.init()
   const root = new THREE.Group()
   root.name = 'shop'
   const { x0, x1, z0, z1, h } = ROOM
@@ -109,7 +107,7 @@ export function buildShop(): Shop {
   planks.repeat.set(W / 2.4, D / 2.4)
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(W, D),
-    new THREE.MeshStandardMaterial({ map: planks, roughness: 0.48, envMapIntensity: 0.7 }),
+    new THREE.MeshStandardMaterial({ map: planks, roughness: 0.66, envMapIntensity: 0.5 }),
   )
   floor.rotation.x = -Math.PI / 2
   floor.position.set(cx, 0, cz)
@@ -243,9 +241,13 @@ export function buildShop(): Shop {
   })
 
   // ── Left wall: shelving with stock, reading nook ─────────────
-  buildShelving(add, box, wood, darkMetal, x0 + 0.24, 0.55)
-  const nookLight = buildReadingNook(add, box, cyl, wood, darkMetal, x0)
-  root.add(nookLight)
+  const shelving = buildShelving(1.2, 0.42)
+  shelving.group.position.set(x0 + 0.24, 0, 0.55)
+  add(shelving.group, true)
+  const pothos = buildPothos(0.21, 0.6)
+  pothos.position.set(x0 + 0.24, shelving.topY, 0.2)
+  add(pothos, true)
+  buildReadingNook(add, cyl, wood, darkMetal, x0)
 
   // ── Right wall: whiteboard, clock ────────────────────────────
   const wb = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.8), new THREE.MeshStandardMaterial({ map: whiteboardTexture(), roughness: 0.25, envMapIntensity: 0.6 }))
@@ -279,6 +281,7 @@ export function buildShop(): Shop {
   ;(secondHand.children[0] as THREE.Mesh).material = std(0xe5484d)
   clock.position.set(x1 - 0.02, 2.25, 0.55)
   clock.rotation.y = -Math.PI / 2
+  clock.userData.dynamic = true
   add(clock)
 
   // ── Packing table by the right window ────────────────────────
@@ -311,16 +314,6 @@ export function buildShop(): Shop {
   chair.position.set(0.1, 0, 0.82)
   chair.rotation.y = 0.18
   root.add(chair)
-
-  // ── Window light: soft daylight panels at each opening ───────
-  for (const [wa, wb2] of WINDOWS) {
-    // Kept clear of the sill so the board doesn't flare white.
-    const y0 = WIN_Y0 + 0.15
-    const rect = new THREE.RectAreaLight(0xe4eeff, 1.5, wb2 - wa, WIN_Y1 - y0)
-    rect.position.set((wa + wb2) / 2, (y0 + WIN_Y1) / 2, z1 - 0.05)
-    rect.lookAt((wa + wb2) / 2, (y0 + WIN_Y1) / 2, z1 - 5)
-    root.add(rect)
-  }
 
   return {
     root,
@@ -367,13 +360,11 @@ function buildWindows(add: AddFn, box: BoxFn, cyl: CylFn, trim: Mat, wood: Mat, 
   const wh = WIN_Y1 - WIN_Y0
   const ym = (WIN_Y0 + WIN_Y1) / 2
   const frame = std(0xf8f5ee, 0.45)
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    roughness: 0.04,
-    metalness: 0,
+  // A faint unlit tint: lit glass costs a full lighting pass over the whole window.
+  const glassMat = new THREE.MeshBasicMaterial({
+    color: 0xeef4f8,
     transparent: true,
-    opacity: 0.1,
-    envMapIntensity: 1.2,
+    opacity: 0.07,
     depthWrite: false,
   })
   glassMat.userData.noAO = true
@@ -381,10 +372,7 @@ function buildWindows(add: AddFn, box: BoxFn, cyl: CylFn, trim: Mat, wood: Mat, 
     map: blindTexture(),
     roughness: 0.9,
     side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.96,
   })
-  const radiatorMat = std(0xf2f0ea, 0.4, 0.2)
 
   WINDOWS.forEach(([wa, wb], wi) => {
     const ww = wb - wa
@@ -441,30 +429,16 @@ function buildWindows(add: AddFn, box: BoxFn, cyl: CylFn, trim: Mat, wood: Mat, 
     cord.name = 'blind-cord'
     cyl(0.012, 0.012, 0.03, wood, wb - 0.08, WIN_Y1 + 0.06 - drop - 0.43, z1 - 0.09, false, 10)
 
-    // Radiator under the window.
-    const rg = new THREE.Group()
-    const cols = Math.floor((ww - 0.3) / 0.06)
-    for (let i = 0; i < cols; i++) {
-      const c = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.52, 0.09), radiatorMat)
-      c.position.set(-((cols - 1) * 0.06) / 2 + i * 0.06, 0.4, 0)
-      rg.add(c)
+    // One radiator, under the right window; a low bookcase under the left.
+    if (wi === 1) {
+      const rad = buildRadiator(Math.min(1.25, ww - 0.4))
+      rad.position.set(xm, 0, z1 - 0.1)
+      add(rad, true)
+    } else {
+      const shelf = buildLowBookcase(ww - 0.1, 0.72, 0.3)
+      shelf.position.set(xm, 0, z1 - 0.17)
+      add(shelf, true)
     }
-    for (const y of [0.17, 0.63]) {
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, cols * 0.06, 10), radiatorMat)
-      rail.rotation.z = Math.PI / 2
-      rail.position.y = y
-      rg.add(rail)
-    }
-    for (const s of [-1, 1]) {
-      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.06), radiatorMat)
-      foot.position.set(s * ((cols * 0.06) / 2 - 0.04), 0.08, 0)
-      rg.add(foot)
-    }
-    const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.05, 12), std(0xe8e2d6, 0.4))
-    valve.position.set((cols * 0.06) / 2 + 0.03, 0.2, 0)
-    rg.add(valve)
-    rg.position.set(xm, 0, z1 - 0.12)
-    add(rg, true)
   })
 
   // A little succulent and a jar on the left sill, a stack of books on the right.
@@ -480,10 +454,10 @@ function buildWindows(add: AddFn, box: BoxFn, cyl: CylFn, trim: Mat, wood: Mat, 
   jar.userData.noAO = true
   add(jar)
   const [r0, r1] = WINDOWS[1]
-  const bookCols = [0x3d5a80, 0xe07a5f, 0xf2c14e, 0x2a9d8f]
-  bookCols.forEach((c, i) => {
-    box(0.2 - i * 0.012, 0.03, 0.15, std(c, 0.7), r0 + (r1 - r0) * 0.78, WIN_Y0 + 0.015 + i * 0.03, z1 - 0.04, true).rotation.y = (i - 1.5) * 0.08
-  })
+  const sillBooks = buildBookStack(4, 3)
+  sillBooks.rotation.y = Math.PI - 0.1
+  sillBooks.position.set(r0 + (r1 - r0) * 0.8, WIN_Y0, z1 - 0.06)
+  add(sillBooks, true)
 }
 
 function buildDoor(add: AddFn, box: BoxFn, trim: Mat, brass: Mat, x1: number, z: number, w: number, hh: number): void {
@@ -523,57 +497,8 @@ function buildDoor(add: AddFn, box: BoxFn, trim: Mat, brass: Mat, x1: number, z:
 }
 
 
-function buildShelving(add: AddFn, box: BoxFn, wood: Mat, metal: Mat, x: number, z: number): void {
-  for (const s of [-1, 1]) for (const t of [-1, 1]) box(0.03, 2.1, 0.03, metal, x + t * 0.19, 1.05, z + s * 0.58, true)
-  const boxColors = [0xc9a27a, 0xb8916a, 0xd4b48c]
-  const labels = ['220Ω', 'LEDs', 'AAA', 'CAPS', '9V', 'MCU', 'WIRE', 'SW', 'BZ']
-  let li = 0
-  for (let i = 0; i < 5; i++) {
-    const y = 0.14 + i * 0.46
-    box(0.42, 0.025, 1.2, wood, x, y, z, true)
-    if (i === 4) {
-      // Top shelf: a trailing plant and a radio.
-      const plant = buildPothos(0.21, 0.6)
-      plant.position.set(x, y + 0.0125, z - 0.35)
-      add(plant, true)
-      box(0.2, 0.12, 0.3, std(0xe07a5f, 0.5), x, y + 0.075, z + 0.3, true)
-      continue
-    }
-    for (let k = 0; k < 3; k++) {
-      const c = boxColors[(i + k) % boxColors.length]
-      const bh = 0.2 + ((i + k) % 3) * 0.04
-      const bz = z - 0.38 + k * 0.38
-      box(0.32, bh, 0.3, std(c, 0.9), x, y + 0.013 + bh / 2, bz, true)
-      const label = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.16, 0.08),
-        new THREE.MeshStandardMaterial({ map: boxLabelTexture(labels[li++ % labels.length]), roughness: 0.8 }),
-      )
-      label.position.set(x + 0.161, y + 0.013 + bh / 2, bz)
-      label.rotation.y = Math.PI / 2
-      add(label)
-    }
-  }
-}
-
-function buildReadingNook(add: AddFn, box: BoxFn, cyl: CylFn, wood: Mat, metal: Mat, x0: number): THREE.PointLight {
-  const fabric = std(0xd99a3e, 0.9)
-  const fabricDark = std(0xc4852f, 0.9)
-  const chair = new THREE.Group()
-  box(0.78, 0.2, 0.78, fabricDark, 0, 0.3, 0, true, chair)
-  box(0.62, 0.12, 0.66, fabric, 0.04, 0.46, 0, true, chair)
-  box(0.16, 0.7, 0.8, fabricDark, -0.33, 0.55, 0, true, chair)
-  box(0.12, 0.5, 0.62, fabric, -0.22, 0.72, 0, true, chair)
-  for (const s of [-1, 1]) {
-    box(0.74, 0.26, 0.13, fabricDark, 0.02, 0.5, s * 0.33, true, chair)
-  }
-  for (const [lx, lz] of [[-0.32, -0.32], [-0.32, 0.32], [0.32, -0.32], [0.32, 0.32]]) {
-    box(0.04, 0.2, 0.04, wood, lx, 0.1, lz, true, chair)
-  }
-  // Throw cushion
-  const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.3, 0.32), std(0x2a9d8f, 0.9))
-  cushion.position.set(-0.17, 0.66, 0.12)
-  cushion.rotation.set(0.2, 0, -0.25)
-  chair.add(cushion)
+function buildReadingNook(add: AddFn, cyl: CylFn, wood: Mat, metal: Mat, x0: number): void {
+  const chair = buildArmchair()
   chair.position.set(x0 + 0.55, 0, 1.9)
   chair.rotation.y = -0.25
   add(chair, true)
@@ -582,7 +507,10 @@ function buildReadingNook(add: AddFn, box: BoxFn, cyl: CylFn, wood: Mat, metal: 
   cyl(0.22, 0.22, 0.03, wood, x0 + 0.42, 0.55, 2.7)
   cyl(0.025, 0.025, 0.54, metal, x0 + 0.42, 0.27, 2.7)
   cyl(0.16, 0.16, 0.02, metal, x0 + 0.42, 0.01, 2.7)
-  box(0.18, 0.03, 0.24, std(0x3d5a80, 0.7), x0 + 0.38, 0.58, 2.66, true).rotation.y = 0.4
+  const tableBooks = buildBookStack(2, 9)
+  tableBooks.rotation.y = 0.4 - Math.PI / 2
+  tableBooks.position.set(x0 + 0.36, 0.565, 2.66)
+  add(tableBooks, true)
   const mug = cyl(0.035, 0.03, 0.08, std(0xfff6ec, 0.35), x0 + 0.5, 0.605, 2.78)
   mug.name = 'nook-mug'
 
@@ -598,7 +526,4 @@ function buildReadingNook(add: AddFn, box: BoxFn, cyl: CylFn, wood: Mat, metal: 
   const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(2, 1.7, 1.2) }))
   bulb.position.set(x0 + 0.3, 1.55, 1.25)
   add(bulb)
-  const light = new THREE.PointLight(0xffc98a, 1.4, 3.2, 2)
-  light.position.set(x0 + 0.3, 1.5, 1.25)
-  return light
 }

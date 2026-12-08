@@ -12,8 +12,9 @@ import { cachedGeo, cachedMat } from './PartMeshes.ts'
 import { makeWoodTexture } from './textures.ts'
 import { buildLampShade } from './Props.ts'
 import { STREET_FOG } from './Street.ts'
-import { buildShop, type Shop } from './Shop.ts'
-import { PostFX, type Quality } from './PostFX.ts'
+import { buildShop, ROOM, WINDOWS, WIN_Y0, WIN_Y1, type Shop } from './Shop.ts'
+import { RenderQuality, type Quality } from './Quality.ts'
+import { mergeStatic } from './mergeStatic.ts'
 import { BOARD_THICK, DESK_DEPTH, DESK_HEIGHT, DESK_WIDTH } from './Scale.ts'
 
 const DESK_TOP = DESK_HEIGHT
@@ -48,7 +49,12 @@ export class WorkbenchScene {
   private clock = 0
   private host: HTMLElement
   private shop: Shop | null = null
-  private fx: PostFX
+  private quality: RenderQuality
+  /** Shadow maps are redrawn only when something that casts has moved. */
+  private shadowsDirty = true
+  private shadowClock = 0
+  private lineKey = ''
+  private envMap: THREE.Texture
 
   constructor(host: HTMLElement) {
     this.host = host
@@ -57,18 +63,24 @@ export class WorkbenchScene {
     this.scene.fog = new THREE.Fog(STREET_FOG.color, STREET_FOG.near, STREET_FOG.far)
 
     this.camera = new THREE.PerspectiveCamera(60, 1, 0.01, 160)
-    this.renderer = new THREE.WebGLRenderer({ antialias: true })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    // Multisampling is a big share of the fill cost. High-density screens
+    // (devicePixelRatio ≥ 1.5) hide the jaggies anyway, so they go without.
+    const aaParam = new URLSearchParams(location.search).get('aa')
+    const antialias = aaParam ? aaParam !== '0' : (window.devicePixelRatio || 1) < 1.5
+    this.renderer = new THREE.WebGLRenderer({ antialias, powerPreference: 'high-performance' })
+    this.quality = new RenderQuality(this.renderer)
     this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.autoUpdate = false
     this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.0
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     host.appendChild(this.renderer.domElement)
 
+    // Reflections only on metal (see useEnvOnMetal): a scene-wide environment
+    // map costs every pixel and adds a sheen that follows the viewer.
     const pmrem = new THREE.PMREMGenerator(this.renderer)
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-    this.scene.environmentIntensity = 0.2
+    this.envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     pmrem.dispose()
 
     this.rig = new CameraRig(this.camera, this.renderer.domElement, {
@@ -79,8 +91,19 @@ export class WorkbenchScene {
     })
 
     this.buildRoom()
+    // Desk furniture and props are static: gather what they add and merge it.
+    const before = new Set(this.scene.children)
     this.buildDesk()
     this.buildProps()
+    const deskStatic = new THREE.Group()
+    deskStatic.name = 'desk-static'
+    for (const o of [...this.scene.children]) {
+      if (before.has(o) || (o as THREE.Light).isLight || o === this.outboxStack || o.children.includes(this.outboxStack)) continue
+      deskStatic.attach(o)
+    }
+    for (const t of this.workTargets) t.userData.dynamic = true
+    this.scene.add(deskStatic)
+    this.prepareStatic(deskStatic)
 
     this.boardRoot.add(this.boardView.root)
     this.boardRoot.position.copy(BOARD_REST)
@@ -89,7 +112,6 @@ export class WorkbenchScene {
     this.line.root.position.copy(LINE_POS)
     this.scene.add(this.line.root)
 
-    this.fx = new PostFX(this.renderer, this.scene, this.camera)
     this.resize()
     window.addEventListener('resize', () => this.resize())
     new ResizeObserver(() => this.resize()).observe(host)
@@ -97,8 +119,44 @@ export class WorkbenchScene {
 
   // ── World building ────────────────────────────────────────────
 
+  /**
+   * Static geometry: decide who receives shadows, give metals reflections,
+   * then merge by material.
+   *
+   * Only low surfaces receive shadows: the sun patches land on the floor and
+   * the desk lamp's pool on the desk. Walls, ceiling and anything high up
+   * skip the shadow lookups, which are the most expensive part of a pixel.
+   */
+  private prepareStatic(root: THREE.Object3D, transparent = false): void {
+    root.updateMatrixWorld(true)
+    const box = new THREE.Box3()
+    root.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (!m.isMesh) return
+      box.setFromObject(m)
+      m.receiveShadow = box.min.y < 1.1 && box.max.y < 2.0
+    })
+    this.useEnvOnMetal(root)
+    mergeStatic(root, { transparent })
+  }
+
+  private useEnvOnMetal(root: THREE.Object3D): void {
+    root.traverse((o) => {
+      const mats = (o as THREE.Mesh).material
+      if (!mats) return
+      for (const m of Array.isArray(mats) ? mats : [mats]) {
+        const sm = m as THREE.MeshStandardMaterial
+        if (sm.isMeshStandardMaterial && sm.metalness >= 0.5 && !sm.envMap) {
+          sm.envMap = this.envMap
+          sm.envMapIntensity = 0.6
+          sm.needsUpdate = true
+        }
+      }
+    })
+  }
+
   private buildRoom(): void {
-    this.scene.add(new THREE.HemisphereLight(0xfff3e2, 0x6b5440, 0.6))
+    this.scene.add(new THREE.HemisphereLight(0xfff3e2, 0x6b5440, 1.15))
 
     // Afternoon sun from the street side. Only the front wall casts its
     // shadow, so it falls through the windows as bright patches on the floor
@@ -120,15 +178,15 @@ export class WorkbenchScene {
     this.scene.add(sun)
     this.scene.add(sun.target)
 
-    // Warm ceiling panels.
-    for (const [x, z] of [[-0.3, 0.45], [2.1, 0.2], [-1.9, 2.0], [1.4, 2.3]]) {
-      const p = new THREE.PointLight(0xffe2bd, 1.5, 6.5, 1.4)
-      p.position.set(x, 2.35, z)
-      this.scene.add(p)
-    }
+    // One warm ceiling fill between the two panels. Every light is paid for
+    // on every pixel, so the room makes do with this, the sun and the lamp.
+    const fill = new THREE.PointLight(0xffe2bd, 4.2, 9, 1.2)
+    fill.position.set(0.6, 2.35, 1.15)
+    this.scene.add(fill)
 
     this.shop = buildShop()
     this.scene.add(this.shop.root)
+    this.prepareStatic(this.shop.root)
   }
 
   private buildDesk(): void {
@@ -251,7 +309,7 @@ export class WorkbenchScene {
     spot.position.copy(headPos).addScaledVector(aim, 0.06)
     spot.target.position.copy(MAT_POS)
     spot.castShadow = true
-    spot.shadow.mapSize.set(2048, 2048)
+    spot.shadow.mapSize.set(1024, 1024)
     spot.shadow.camera.near = 0.1
     spot.shadow.camera.far = 1.5
     spot.shadow.bias = -0.00015
@@ -352,12 +410,16 @@ export class WorkbenchScene {
     this.organizer.position.set(-0.42, DESK_TOP, -0.17)
     this.organizer.rotation.y = 0.06
     this.scene.add(this.organizer)
+    // The organiser's lids all lie flat on one tray, so they merge too.
+    this.prepareStatic(this.organizer, true)
+    this.shadowsDirty = true
   }
 
   setShippedCount(n: number): void {
     const shown = Math.min(8, n)
     if (shown === this.outboxCount) return
     this.outboxCount = shown
+    this.shadowsDirty = true
     this.outboxStack.clear()
     const geo = cachedGeo('outbox-board', () => new THREE.BoxGeometry(0.15, BOARD_THICK * 2, 0.12))
     const mat = cachedMat('outbox-board', () => new THREE.MeshStandardMaterial({ color: 0x1a8a55, roughness: 0.5 }))
@@ -372,6 +434,8 @@ export class WorkbenchScene {
 
   syncBoard(board: BoardState, circuit: CircuitReport): void {
     this.boardView.sync(board, circuit)
+    this.useEnvOnMetal(this.boardView.root)
+    this.shadowsDirty = true
     const { w, h } = this.boardView.footprint()
     this.rig.setBenchTarget(
       new THREE.Vector3(BOARD_REST.x, BOARD_REST.y + 0.004, BOARD_REST.z),
@@ -381,6 +445,12 @@ export class WorkbenchScene {
   }
 
   syncLine(levels: LineLevels, prod: ProductionState, status: string): void {
+    // Called every frame: only a change of equipment needs fresh shadows.
+    const key = JSON.stringify(levels)
+    if (key !== this.lineKey) {
+      this.lineKey = key
+      this.shadowsDirty = true
+    }
     this.line.setLevels(levels)
     this.line.sync(prod, status)
   }
@@ -432,9 +502,10 @@ export class WorkbenchScene {
     return !!hit && hit.distance < 2.2
   }
 
-  /** 0 = plain, 1 = bloom, 2 = bloom + ambient occlusion. Locks the level. */
+  /** 2 = sharp, 1 = native pixels, 0 = reduced resolution. Locks the level. */
   setQuality(q: Quality): void {
-    this.fx.setQuality(q)
+    this.quality.set(q)
+    this.resize()
   }
 
   /** Is the screen centre (crosshair) over the desk? */
@@ -459,7 +530,6 @@ export class WorkbenchScene {
     this.camera.aspect = w / h
     this.rig.setViewport(w, h)
     this.renderer.setSize(w, h, false)
-    this.fx?.setSize(w, h)
   }
 
   render(dt: number): void {
@@ -469,7 +539,33 @@ export class WorkbenchScene {
     this.boardView.update(dt)
     this.line.update(dt)
     this.updateBoardAnim(dt)
-    this.fx.render(dt, this.rig.mode === 'walk')
+    if (this.quality.sample(dt)) this.resize()
+    // Moving casters (the shipping board, the assembly line) refresh the
+    // shadows a few times a second; otherwise they're drawn once and kept.
+    this.shadowClock += dt
+    const moving = this.anim.kind === 'ship' || this.line.animating
+    if (this.shadowsDirty || (moving && this.shadowClock > 0.12)) {
+      this.renderer.shadowMap.needsUpdate = true
+      this.shadowsDirty = false
+      this.shadowClock = 0
+    }
+    this.cullStreet()
+    this.renderer.render(this.scene, this.camera)
+  }
+
+  private street: THREE.Object3D | null = null
+  private readonly frustum = new THREE.Frustum()
+  private readonly viewProj = new THREE.Matrix4()
+  private readonly windowBoxes = WINDOWS.map(([a, b]) => new THREE.Box3(new THREE.Vector3(a, WIN_Y0, ROOM.z1 - 0.3), new THREE.Vector3(b, WIN_Y1, ROOM.z1 + 0.3)))
+
+  /** The street is only seen through the windows: skip it when neither is in view. */
+  private cullStreet(): void {
+    this.street ??= this.shop?.root.getObjectByName('street') ?? null
+    if (!this.street) return
+    this.camera.updateMatrixWorld()
+    this.viewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse)
+    this.frustum.setFromProjectionMatrix(this.viewProj)
+    this.street.visible = this.windowBoxes.some((b) => this.frustum.intersectsBox(b))
   }
 
   private updateBoardAnim(dt: number): void {
