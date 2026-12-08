@@ -64,10 +64,10 @@ const hud = new Hud(app, {
     scene.highlightPad(null)
     hud.setStatus(
       m === 'place'
-        ? 'Place mode: click a pad'
+        ? 'Place mode — tap a copper pad'
         : m === 'trace'
-          ? 'Trace mode: click two adjacent pads'
-          : 'Erase mode: click a trace endpoint pair',
+          ? 'Trace mode — connect neighboring pads'
+          : 'Erase mode — snip a trace between two pads',
     )
   },
   onShip: () => shipBoard(),
@@ -181,6 +181,7 @@ function shipBoard(): void {
       : ''
   hud.toast(`Shipped +${payout.credits}¢${synergyText}`)
   scene.playShipPulse()
+  hud.setStatus('Board shipped — grab the next order')
 
   orders = orders.filter((o) => o.instanceId !== order.instanceId)
   activeOrderId = null

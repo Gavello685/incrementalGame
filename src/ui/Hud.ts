@@ -10,6 +10,16 @@ import { fabStageLabel, type AutomationState } from '../game/Automation.ts'
 
 export type InteractMode = 'place' | 'trace' | 'erase'
 
+const PART_SWATCH: Record<ComponentId, string> = {
+  battery: '#d7dde4',
+  resistor: '#e6d2a8',
+  led: '#ff4d4d',
+  capacitor: '#3d7ea6',
+  switch: '#2c3340',
+  buzzer: '#1f2430',
+  microcontroller: '#1a1f28',
+}
+
 export interface HudCallbacks {
   onSelectPart: (id: ComponentId | null) => void
   onModeChange: (mode: InteractMode) => void
@@ -40,6 +50,7 @@ export class Hud {
   private mode: InteractMode = 'place'
   private selectedPart: ComponentId | null = 'battery'
   private cb: HudCallbacks
+  private _lastUnlocked: ComponentId[] = []
 
   constructor(app: HTMLElement, cb: HudCallbacks) {
     this.root = app
@@ -49,51 +60,60 @@ export class Hud {
 
   private mount(): void {
     this.root.innerHTML = `
-      <header class="top-bar">
-        <div class="brand">PCB <span>Workbench</span></div>
-        <div class="stat">Credits <strong id="stat-credits">0</strong></div>
-        <div class="stat">Rep <strong id="stat-rep">0</strong></div>
-        <div class="stat">Shipped <strong id="stat-shipped">0</strong></div>
-        <div class="top-actions">
-          <button type="button" id="btn-save">Save</button>
-          <button type="button" id="btn-reset">Reset</button>
+      <div id="three-host"></div>
+      <div class="chrome">
+        <div class="brand-lockup">
+          <p class="eyebrow">tiny electronics atelier</p>
+          <h1>Blinky <em>Bench</em></h1>
         </div>
-      </header>
-      <div class="viewport">
-        <div id="three-host" style="position:absolute;inset:0"></div>
-        <div class="hud">
-          <aside class="side-panel" id="orders-panel">
-            <h2>Customer Orders</h2>
-            <div id="orders-list"></div>
-            <h2 style="margin-top:0.85rem">Validation</h2>
-            <ul class="issues" id="issues-list"></ul>
-            <ul class="synergy-list" id="synergy-list"></ul>
-          </aside>
-          <div class="spacer"></div>
-          <aside class="side-panel">
-            <h2>Shop</h2>
+        <div class="status-whisper" id="status-line">Pick a part, then tap a copper pad</div>
+        <div class="meters">
+          <div class="meter"><span>Credits</span><strong id="stat-credits">0</strong></div>
+          <div class="meter"><span>Renown</span><strong id="stat-rep">0</strong></div>
+          <div class="meter"><span>Shipped</span><strong id="stat-shipped">0</strong></div>
+          <button type="button" class="linkish" id="btn-save">Save</button>
+          <button type="button" class="linkish" id="btn-reset">Reset</button>
+        </div>
+
+        <aside class="order-ticket">
+          <p class="section-label">Today's orders</p>
+          <div id="orders-list"></div>
+          <p class="section-label" style="margin-top:0.85rem">Checklist</p>
+          <ul class="checklist" id="issues-list"></ul>
+          <ul class="synergies" id="synergy-list"></ul>
+        </aside>
+
+        <div class="stage-gap"></div>
+
+        <aside class="atelier">
+          <button type="button" class="catalog-toggle" id="btn-catalog">
+            Parts catalog
+          </button>
+          <div class="catalog" id="catalog-panel" hidden>
             <div id="shop-list"></div>
-            <div id="fab-panel" class="fab-panel" hidden>
-              <h2 style="margin-top:0.85rem">Fab Cell</h2>
-              <div class="stage" id="fab-stage">Idle</div>
-              <div class="progress"><span id="fab-progress"></span></div>
-              <button type="button" id="btn-auto-toggle">Pause Automation</button>
-            </div>
-          </aside>
+          </div>
+          <div id="fab-panel" class="fab-sheet" hidden>
+            <h2>Little fab line</h2>
+            <div class="stage" id="fab-stage">Idle</div>
+            <div class="progress"><span id="fab-progress"></span></div>
+            <button type="button" class="ghost-btn" id="btn-auto-toggle">Pause automation</button>
+          </div>
+        </aside>
+
+        <div class="bench-tray">
+          <div class="tool-modes">
+            <button type="button" data-mode="place" class="selected">Place</button>
+            <button type="button" data-mode="trace">Trace</button>
+            <button type="button" data-mode="erase">Erase</button>
+          </div>
+          <div class="part-tray" id="inventory"></div>
+          <div class="actions">
+            <button type="button" class="ghost-btn" id="btn-clear">Clear board</button>
+            <button type="button" class="primary-btn" id="btn-ship">Ship it!</button>
+          </div>
         </div>
-        <div class="toast-host" id="toast-host"></div>
       </div>
-      <footer class="bottom-bar">
-        <div class="mode-pill">
-          <button type="button" data-mode="place" class="selected">Place</button>
-          <button type="button" data-mode="trace">Trace</button>
-          <button type="button" data-mode="erase">Erase</button>
-        </div>
-        <div class="inventory-strip" id="inventory"></div>
-        <div class="status-line" id="status-line">Select a part, click a pad</div>
-        <button type="button" id="btn-clear">Clear Board</button>
-        <button type="button" class="primary" id="btn-ship">Ship Board</button>
-      </footer>
+      <div class="toast-host" id="toast-host"></div>
     `
 
     this.creditsEl = this.qs('#stat-credits')
@@ -117,6 +137,16 @@ export class Hud {
     this.qs('#btn-auto-toggle').addEventListener('click', () =>
       this.cb.onToggleAutomation(),
     )
+    this.qs('#btn-catalog').addEventListener('click', () => {
+      const panel = this.qs('#catalog-panel')
+      const open = panel.hasAttribute('hidden')
+      if (open) panel.removeAttribute('hidden')
+      else panel.setAttribute('hidden', '')
+      this.qs('#btn-catalog').classList.toggle('open', open)
+      this.qs('#btn-catalog').textContent = open
+        ? 'Hide catalog'
+        : 'Parts catalog'
+    })
 
     this.root.querySelectorAll('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -160,8 +190,6 @@ export class Hud {
     this.renderInventory(this._lastUnlocked)
   }
 
-  private _lastUnlocked: ComponentId[] = []
-
   renderInventory(unlocked: ComponentId[]): void {
     this._lastUnlocked = unlocked
     this.invEl.innerHTML = ''
@@ -169,8 +197,12 @@ export class Hud {
       const def = COMPONENT_CATALOG[id]
       const btn = document.createElement('button')
       btn.type = 'button'
-      btn.className = `inv-btn${this.selectedPart === id ? ' selected' : ''}`
-      btn.innerHTML = `<div class="meta"><strong>${def.short}</strong><span>${def.name}</span></div>`
+      btn.className = `part-chip${this.selectedPart === id ? ' selected' : ''}`
+      btn.innerHTML = `
+        <div class="swatch" style="background:${PART_SWATCH[id]}"></div>
+        <strong>${def.name}</strong>
+        <span>${def.short}</span>
+      `
       btn.addEventListener('click', () => {
         this.selectedPart = id
         this.setMode('place')
@@ -196,16 +228,16 @@ export class Hud {
   ): void {
     this.ordersEl.innerHTML = ''
     for (const order of orders) {
-      const card = document.createElement('div')
-      card.className = `order-card${order.instanceId === activeId ? ' active' : ''}`
-      card.innerHTML = `
+      const item = document.createElement('div')
+      item.className = `order-item${order.instanceId === activeId ? ' active' : ''}`
+      item.innerHTML = `
         <h3>${order.title}</h3>
-        <div class="customer">${order.customer}</div>
+        <div class="customer">for ${order.customer}</div>
         <p>${order.blurb}</p>
-        <div class="pay">+${order.basePay}¢ · +${order.reputationGain} rep</div>
+        <div class="pay">+${order.basePay}¢ · +${order.reputationGain} renown</div>
       `
-      card.addEventListener('click', () => this.cb.onSelectOrder(order.instanceId))
-      this.ordersEl.appendChild(card)
+      item.addEventListener('click', () => this.cb.onSelectOrder(order.instanceId))
+      this.ordersEl.appendChild(item)
     }
 
     this.issuesEl.innerHTML = ''
@@ -213,7 +245,7 @@ export class Hud {
       if (validation.ok) {
         const li = document.createElement('li')
         li.className = 'ok'
-        li.textContent = 'Board meets order requirements'
+        li.textContent = 'Ready to ship — circuit looks happy'
         this.issuesEl.appendChild(li)
       } else {
         for (const issue of validation.issues) {
@@ -241,14 +273,20 @@ export class Hud {
       const lockedRep = (item.minReputation ?? 0) > progress.reputation
       const btn = document.createElement('button')
       btn.type = 'button'
-      btn.className = 'shop-item'
+      btn.className = 'shop-row'
       btn.disabled = owned || lockedRep || progress.credits < item.cost
       const status = owned
         ? 'Owned'
         : lockedRep
-          ? `Rep ${item.minReputation}+`
+          ? `Renown ${item.minReputation}+`
           : `${item.cost}¢`
-      btn.innerHTML = `<div class="meta"><strong>${item.label}</strong><span>${item.description}</span></div><span>${status}</span>`
+      btn.innerHTML = `
+        <div>
+          <strong>${item.label}</strong>
+          <small>${item.description}</small>
+        </div>
+        <span class="price">${status}</span>
+      `
       btn.addEventListener('click', () => this.cb.onBuy(item))
       this.shopEl.appendChild(btn)
     }
@@ -256,8 +294,8 @@ export class Hud {
     this.fabEl.hidden = !progress.automationOwned
     const toggle = this.qs('#btn-auto-toggle') as HTMLButtonElement
     toggle.textContent = progress.automationEnabled
-      ? 'Pause Automation'
-      : 'Resume Automation'
+      ? 'Pause automation'
+      : 'Resume automation'
   }
 
   renderFab(auto: AutomationState, progress: GameProgress): void {
@@ -276,6 +314,6 @@ export class Hud {
     el.className = `toast${warn ? ' warn' : ''}`
     el.textContent = message
     this.toastHost.appendChild(el)
-    setTimeout(() => el.remove(), 2400)
+    setTimeout(() => el.remove(), 2600)
   }
 }
