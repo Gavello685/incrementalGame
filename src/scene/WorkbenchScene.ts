@@ -32,7 +32,9 @@ import {
 
 export { CELL }
 
-const DESK_TOP = DESK_HEIGHT
+/** Top surface of the desk (desk mesh sits below this). */
+const DESK_SURFACE = DESK_HEIGHT
+const DESK_TOP_THICK = 0.04
 
 export interface ScenePick {
   kind: 'pad'
@@ -66,7 +68,7 @@ export class WorkbenchScene {
   private boardTarget = 0
   private shelfBoard!: THREE.Group
   private unlockedParts: ComponentId[] = []
-  private matPos = new THREE.Vector3(0.05, DESK_TOP + 0.001, 0.02)
+  private matPos = new THREE.Vector3(0.05, DESK_SURFACE + 0.002, 0.02)
 
   constructor(container: HTMLElement) {
     this.scene = new THREE.Scene()
@@ -93,11 +95,11 @@ export class WorkbenchScene {
       this.camera,
       this.renderer.domElement,
       new THREE.Vector3(0.05, 1.52, 1.35),
-      { minX: -1.5, maxX: 1.5, minZ: 0.75, maxZ: 2.6 },
+      { minX: -1.5, maxX: 1.5, minZ: 0.9, maxZ: 2.6 },
     )
     this.fps.setHomePose(new THREE.Vector3(0.05, 1.52, 1.35), 0, -0.78)
-    // Lean in over the desk — still above the tabletop, looking down at the board
-    this.fps.setFocusPose(new THREE.Vector3(0.05, 1.28, 0.95), 0, -0.98)
+    // Lean in: stay clearly above the desk, look down at the ~12cm board
+    this.fps.setFocusPose(new THREE.Vector3(0.05, 1.4, 1.08), 0, -0.88)
     this.scene.add(this.fps.object)
 
     this.boardRoot = new THREE.Group()
@@ -135,7 +137,7 @@ export class WorkbenchScene {
 
     const lamp = new THREE.SpotLight(0xffd2a0, 1.1, 8, Math.PI / 7, 0.45, 1)
     lamp.position.set(0.55, 2.2, 0.7)
-    lamp.target.position.set(0.05, DESK_TOP, 0.02)
+    lamp.target.position.set(0.05, DESK_SURFACE, 0.02)
     lamp.castShadow = true
     this.scene.add(lamp)
     this.scene.add(lamp.target)
@@ -173,27 +175,29 @@ export class WorkbenchScene {
       metalness: 0.03,
     })
     const top = new THREE.Mesh(
-      new THREE.BoxGeometry(DESK_WIDTH, 0.04, DESK_DEPTH),
+      new THREE.BoxGeometry(DESK_WIDTH, DESK_TOP_THICK, DESK_DEPTH),
       tableMat,
     )
-    top.position.set(0, DESK_TOP, 0)
+    // Center the slab so its TOP face sits at DESK_SURFACE
+    top.position.set(0, DESK_SURFACE - DESK_TOP_THICK / 2, 0)
     top.receiveShadow = true
     top.castShadow = true
     this.scene.add(top)
 
+    const legH = DESK_SURFACE - DESK_TOP_THICK
     for (const x of [-DESK_WIDTH / 2 + 0.06, DESK_WIDTH / 2 - 0.06]) {
       for (const z of [-DESK_DEPTH / 2 + 0.06, DESK_DEPTH / 2 - 0.06]) {
         const leg = new THREE.Mesh(
-          new THREE.BoxGeometry(0.05, DESK_TOP - 0.02, 0.05),
+          new THREE.BoxGeometry(0.05, legH, 0.05),
           new THREE.MeshStandardMaterial({ color: 0x8a6538, roughness: 0.7 }),
         )
-        leg.position.set(x, (DESK_TOP - 0.02) / 2, z)
+        leg.position.set(x, legH / 2, z)
         leg.castShadow = true
         this.scene.add(leg)
       }
     }
 
-    // Small green ESD-style mat under the protoboard (~18×14cm)
+    // Small green ESD-style mat under the protoboard (~22×18cm)
     this.workMat = new THREE.Mesh(
       new THREE.BoxGeometry(0.22, 0.005, 0.18),
       new THREE.MeshStandardMaterial({
@@ -202,7 +206,7 @@ export class WorkbenchScene {
         metalness: 0.04,
       }),
     )
-    this.workMat.position.copy(this.matPos)
+    this.workMat.position.set(this.matPos.x, DESK_SURFACE + 0.0025, this.matPos.z)
     this.workMat.receiveShadow = true
     this.scene.add(this.workMat)
 
@@ -211,16 +215,16 @@ export class WorkbenchScene {
       new THREE.MeshStandardMaterial({ color: 0x18563b, roughness: 0.85 }),
     )
     matInset.rotation.x = -Math.PI / 2
-    matInset.position.set(this.matPos.x, DESK_TOP + 0.0035, this.matPos.z)
+    matInset.position.set(this.matPos.x, DESK_SURFACE + 0.0052, this.matPos.z)
     this.scene.add(matInset)
 
-    this.addMug(-0.48, DESK_TOP, 0.22)
+    this.addMug(-0.48, DESK_SURFACE, 0.22)
 
     const note = new THREE.Mesh(
       new THREE.BoxGeometry(0.07, 0.001, 0.07),
       new THREE.MeshStandardMaterial({ color: 0xffe98a, roughness: 0.85 }),
     )
-    note.position.set(0.42, DESK_TOP + 0.002, 0.24)
+    note.position.set(0.42, DESK_SURFACE + 0.001, 0.24)
     note.rotation.y = -0.25
     this.scene.add(note)
   }
@@ -276,7 +280,11 @@ export class WorkbenchScene {
           metalness: 0.08,
         }),
       )
-      blank.position.set(stackX, DESK_TOP + BOARD_THICK / 2 + 0.001 + i * 0.003, stackZ)
+      blank.position.set(
+        stackX,
+        DESK_SURFACE + BOARD_THICK / 2 + 0.001 + i * 0.003,
+        stackZ,
+      )
       blank.rotation.y = 0.08 + i * 0.02
       blank.castShadow = true
       this.shelfBoard.add(blank)
@@ -288,7 +296,7 @@ export class WorkbenchScene {
     this.unlockedParts = [...parts]
     if (this.organizer) this.scene.remove(this.organizer)
     this.organizer = createOrganizer(this.unlockedParts)
-    this.organizer.position.set(-0.38, DESK_TOP, -0.15)
+    this.organizer.position.set(-0.38, DESK_SURFACE, -0.15)
     this.organizer.rotation.y = 0.06
     this.scene.add(this.organizer)
   }
@@ -304,7 +312,7 @@ export class WorkbenchScene {
     this.boardRoot.visible = true
     this.fps.useFocusPose(true)
     if (this.boardAnim < 0.05) {
-      this.boardRoot.position.set(0.42, DESK_TOP + 0.02, -0.18)
+      this.boardRoot.position.set(0.42, DESK_SURFACE + 0.02, -0.18)
       this.boardRoot.rotation.y = 0.2
     }
   }
@@ -396,8 +404,7 @@ export class WorkbenchScene {
       }
     }
 
-    this.boardRoot.position.copy(this.matPos)
-    this.boardRoot.position.y = DESK_TOP + 0.004
+    this.boardRoot.position.set(this.matPos.x, DESK_SURFACE + 0.006, this.matPos.z)
     this.boardRoot.rotation.set(0, 0, 0)
     this.boardRoot.visible = this.boardPresent
   }
@@ -496,7 +503,7 @@ export class WorkbenchScene {
   }
 
   private buildFabStrip(): void {
-    this.fabRoot.position.set(0.85, DESK_TOP - 0.35, -0.15)
+    this.fabRoot.position.set(0.85, DESK_SURFACE - 0.35, -0.15)
     this.fabRoot.scale.setScalar(0.22)
 
     const base = new THREE.Mesh(
@@ -609,7 +616,7 @@ export class WorkbenchScene {
       const t = this.boardAnim
       this.boardRoot.position.set(
         THREE.MathUtils.lerp(0.42, this.matPos.x, t),
-        DESK_TOP + 0.004 + Math.sin(t * Math.PI) * 0.02,
+        DESK_SURFACE + 0.006 + Math.sin(t * Math.PI) * 0.02,
         THREE.MathUtils.lerp(-0.18, this.matPos.z, t),
       )
       this.boardRoot.rotation.y = THREE.MathUtils.lerp(0.15, 0, t)

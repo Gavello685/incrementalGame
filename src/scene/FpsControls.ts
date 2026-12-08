@@ -178,25 +178,26 @@ export class FpsControls {
   update(dt: number): void {
     if (!this.enabled) return
 
-    // Soft auto lean-in when a board is pulled and the player hasn't walked away
-    if (this.preferFocus && !this.userMoved) {
-      this.yawObject.position.lerp(this.focusPos, 1 - Math.exp(-3 * dt))
-      this.eyeHeight = this.yawObject.position.y
+    // Soft auto lean-in / lean-out only while the player hasn't taken over
+    if (!this.userMoved) {
+      const target = this.preferFocus ? this.focusPos : this.homePos
+      const yaw = this.preferFocus ? this.focusYaw : this.homeYaw
+      const pitch = this.preferFocus ? this.focusPitch : this.homePitch
+      this.yawObject.position.lerp(target, 1 - Math.exp(-4 * dt))
+      this.eyeHeight = Math.max(1.05, this.yawObject.position.y)
+      this.yawObject.position.y = this.eyeHeight
       this.yawObject.rotation.y = THREE.MathUtils.damp(
         this.yawObject.rotation.y,
-        this.focusYaw,
-        4,
+        yaw,
+        5,
         dt,
       )
       this.pitchObject.rotation.x = THREE.MathUtils.damp(
         this.pitchObject.rotation.x,
-        this.focusPitch,
-        4,
+        pitch,
+        5,
         dt,
       )
-    } else if (!this.preferFocus && !this.userMoved) {
-      this.yawObject.position.lerp(this.homePos, 1 - Math.exp(-3 * dt))
-      this.eyeHeight = this.yawObject.position.y
     }
 
     const forward = new THREE.Vector3()
