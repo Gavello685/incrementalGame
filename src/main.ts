@@ -793,4 +793,5 @@ window.__bb = {
   cell: (x: number, y: number) => scene.cellToScreen({ x, y }),
   view: (x: number, z: number, yaw: number, pitch: number) => scene.rig.setWalkPose(x, z, yaw, pitch),
   drawer: (open: boolean) => hud.toggleDrawer(open),
+  quality: (q: 0 | 1 | 2) => scene.setQuality(q),
 }

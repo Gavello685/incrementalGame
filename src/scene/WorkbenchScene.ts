@@ -11,6 +11,7 @@ import { ProductionLineView, type LineLevels } from './ProductionLineView.ts'
 import { cachedGeo, cachedMat } from './PartMeshes.ts'
 import { makeWoodTexture } from './textures.ts'
 import { buildShop, type Shop } from './Shop.ts'
+import { PostFX, type Quality } from './PostFX.ts'
 import { BOARD_THICK, DESK_DEPTH, DESK_HEIGHT, DESK_WIDTH } from './Scale.ts'
 
 const DESK_TOP = DESK_HEIGHT
@@ -45,6 +46,7 @@ export class WorkbenchScene {
   private clock = 0
   private host: HTMLElement
   private shop: Shop | null = null
+  private fx: PostFX
 
   constructor(host: HTMLElement) {
     this.host = host
@@ -56,20 +58,20 @@ export class WorkbenchScene {
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 0.95
+    this.renderer.toneMappingExposure = 1.0
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     host.appendChild(this.renderer.domElement)
 
     const pmrem = new THREE.PMREMGenerator(this.renderer)
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-    this.scene.environmentIntensity = 0.55
+    this.scene.environmentIntensity = 0.2
     pmrem.dispose()
 
     this.rig = new CameraRig(this.camera, this.renderer.domElement, {
-      minX: -2.65,
+      minX: -2.3,
       maxX: 3.95,
       minZ: 0.62,
-      maxZ: 2.85,
+      maxZ: 2.7,
     })
 
     this.buildRoom()
@@ -83,6 +85,7 @@ export class WorkbenchScene {
     this.line.root.position.copy(LINE_POS)
     this.scene.add(this.line.root)
 
+    this.fx = new PostFX(this.renderer, this.scene, this.camera)
     this.resize()
     window.addEventListener('resize', () => this.resize())
     new ResizeObserver(() => this.resize()).observe(host)
@@ -91,27 +94,32 @@ export class WorkbenchScene {
   // ── World building ────────────────────────────────────────────
 
   private buildRoom(): void {
-    this.scene.add(new THREE.HemisphereLight(0xfff6ea, 0x8a6a4a, 0.75))
+    this.scene.add(new THREE.HemisphereLight(0xfff3e2, 0x6b5440, 0.6))
 
-    // Daylight through the front windows (walls don't block it: they cast no shadows).
-    const sun = new THREE.DirectionalLight(0xfff0d8, 1.25)
-    sun.position.set(-1.6, 4.2, 4.2)
+    // Afternoon sun from the street side. Only the front wall casts its
+    // shadow, so it falls through the windows as bright patches on the floor
+    // (dappled by the street trees outside).
+    const sun = new THREE.DirectionalLight(0xffe6c4, 3.2)
+    sun.position.set(-1.4, 4.6, 9.5)
+    sun.target.position.set(0.4, 0, 1.6)
     sun.castShadow = true
     sun.shadow.mapSize.set(2048, 2048)
-    sun.shadow.camera.left = -3.6
-    sun.shadow.camera.right = 4.6
-    sun.shadow.camera.top = 3
-    sun.shadow.camera.bottom = -3
-    sun.shadow.camera.near = 1
-    sun.shadow.camera.far = 12
-    sun.shadow.bias = -0.0004
-    sun.shadow.normalBias = 0.02
+    sun.shadow.camera.left = -6
+    sun.shadow.camera.right = 6
+    sun.shadow.camera.top = 5
+    sun.shadow.camera.bottom = -5
+    sun.shadow.camera.near = 0.5
+    sun.shadow.camera.far = 20
+    sun.shadow.bias = -0.0003
+    sun.shadow.normalBias = 0.025
+    sun.shadow.radius = 3
     this.scene.add(sun)
+    this.scene.add(sun.target)
 
-    // Ceiling panels.
-    for (const [x, z] of [[0, 0.4], [2.1, 0.2], [0.4, 2.4]]) {
-      const p = new THREE.PointLight(0xfff3e0, 1.1, 6, 1.6)
-      p.position.set(x, 2.6, z)
+    // Warm ceiling panels.
+    for (const [x, z] of [[-0.3, 0.45], [2.1, 0.2], [-1.9, 2.0], [1.4, 2.3]]) {
+      const p = new THREE.PointLight(0xffe2bd, 1.5, 6.5, 1.4)
+      p.position.set(x, 2.35, z)
       this.scene.add(p)
     }
 
@@ -428,6 +436,11 @@ export class WorkbenchScene {
     return !!hit && hit.distance < 2.2
   }
 
+  /** 0 = plain, 1 = bloom, 2 = bloom + ambient occlusion. Locks the level. */
+  setQuality(q: Quality): void {
+    this.fx.setQuality(q)
+  }
+
   /** Is the screen centre (crosshair) over the desk? */
   crosshairOnDesk(): boolean {
     const rect = this.renderer.domElement.getBoundingClientRect()
@@ -450,16 +463,17 @@ export class WorkbenchScene {
     this.camera.aspect = w / h
     this.rig.setViewport(w, h)
     this.renderer.setSize(w, h, false)
+    this.fx?.setSize(w, h)
   }
 
   render(dt: number): void {
     this.clock += dt
-    this.shop?.update()
+    this.shop?.update(dt)
     this.rig.update(dt)
     this.boardView.update(dt)
     this.line.update(dt)
     this.updateBoardAnim(dt)
-    this.renderer.render(this.scene, this.camera)
+    this.fx.render(dt, this.rig.mode === 'walk')
   }
 
   private updateBoardAnim(dt: number): void {
