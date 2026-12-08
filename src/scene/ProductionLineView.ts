@@ -101,7 +101,7 @@ export class ProductionLineView {
     }
     const sign = new THREE.Mesh(
       new THREE.PlaneGeometry(0.5, 0.16),
-      new THREE.MeshBasicMaterial({ map: makeSignTexture('Assembly line', 'Buy it in the Business tab'), transparent: true }),
+      new THREE.MeshBasicMaterial({ map: makeSignTexture('Assembly line', 'Sold in the Sparks & Sons catalogue'), transparent: true }),
     )
     sign.position.set(0, 0.6, -0.32)
     this.placeholder.add(sign)

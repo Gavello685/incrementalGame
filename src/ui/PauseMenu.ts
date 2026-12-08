@@ -1,5 +1,5 @@
 import { GAME_VERSION, ITCH_URL, PATREON_URL } from '../config.ts'
-import type { AaChoice, QualityChoice, Settings } from '../settings.ts'
+import type { AaChoice, QualityChoice, Settings, WeatherChoice } from '../settings.ts'
 
 export type MenuMode = 'title' | 'pause'
 type Tab = 'game' | 'sound' | 'graphics' | 'controls'
@@ -21,6 +21,11 @@ const QUALITY: Array<[QualityChoice, string]> = [
   ['medium', 'Medium'],
   ['high', 'High'],
   ['ultra', 'Ultra'],
+]
+
+const WEATHER: Array<[WeatherChoice, string]> = [
+  ['sunny', '☀ Sunny'],
+  ['rainy', '☂ Rainy'],
 ]
 
 const AA: Array<[AaChoice, string]> = [
@@ -141,12 +146,17 @@ export class PauseMenu {
               <button type="button" id="pm-save" class="pause-only">Save now</button>
               <button type="button" id="pm-reset" class="danger">Start over…</button>
             </div>
+            <div class="pm-row pm-stack pm-weather">
+              <span>Outside the window <small>Rain comes with its own sound</small></span>
+              ${seg('weather', WEATHER)}
+            </div>
             <p class="pm-note">The game saves itself every few seconds, in this browser.</p>
           </section>
           <section data-pane="sound" hidden>
             ${slider('pm-master', 'Master', 0, 1, 0.05)}
+            ${slider('pm-music', 'Music', 0, 1, 0.05)}
             ${slider('pm-effects', 'Effects', 0, 1, 0.05)}
-            ${slider('pm-ambience', 'Shop &amp; street', 0, 1, 0.05)}
+            ${slider('pm-ambience', 'Shop, street &amp; rain', 0, 1, 0.05)}
             ${toggle('pm-bgmute', 'Mute when the tab is hidden')}
             <button type="button" class="pm-small" id="pm-test">Ring the till</button>
           </section>
@@ -226,6 +236,7 @@ export class PauseMenu {
 
     const s = this.settings
     this.bindSlider('pm-master', () => s.sound.master, (v) => (s.sound.master = v), pct, 'sound')
+    this.bindSlider('pm-music', () => s.sound.music, (v) => (s.sound.music = v), pct, 'sound')
     this.bindSlider('pm-effects', () => s.sound.effects, (v) => (s.sound.effects = v), pct, 'sound', true)
     this.bindSlider('pm-ambience', () => s.sound.ambience, (v) => (s.sound.ambience = v), pct, 'sound')
     this.bindToggle('pm-bgmute', () => s.sound.muteInBackground, (v) => (s.sound.muteInBackground = v), 'sound')
@@ -240,6 +251,14 @@ export class PauseMenu {
         s.graphics.quality = b.dataset.v as QualityChoice
         this.syncAll()
         this.cb.onChange(s, 'quality')
+        this.cb.onSfx('ui')
+      }),
+    )
+    this.root.querySelectorAll<HTMLButtonElement>('[data-seg="weather"] button').forEach((b) =>
+      b.addEventListener('click', () => {
+        s.world.weather = b.dataset.v as WeatherChoice
+        this.syncAll()
+        this.cb.onChange(s, 'weather')
         this.cb.onSfx('ui')
       }),
     )
@@ -287,6 +306,7 @@ export class PauseMenu {
     const g = this.settings.graphics
     this.root.querySelectorAll<HTMLButtonElement>('[data-seg="quality"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === g.quality))
     this.root.querySelectorAll<HTMLButtonElement>('[data-seg="aa"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === g.antialias))
+    this.root.querySelectorAll<HTMLButtonElement>('[data-seg="weather"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === this.settings.world.weather))
     this.q('#pm-reload').hidden = g.antialias === this.aaAtLoad
     this.q('#pm-auto-note').hidden = g.quality !== 'auto'
   }

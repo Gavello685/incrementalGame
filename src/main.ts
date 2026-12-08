@@ -156,7 +156,10 @@ let greeted = false
 
 const settings: Settings = loadSettings()
 const sound = new Sound()
-const sfx = (name: SfxName, gain?: number) => sound.play(name, { gain })
+const sfx = (name: SfxName, gain?: number, pan?: number) => sound.play(name, { gain, pan })
+/** Stereo position of something on screen, for sounds at the bench. */
+const panX = (x: number) => Math.max(-1, Math.min(1, (x / window.innerWidth) * 2 - 1)) * 0.6
+const panCell = (cell: GridPos) => panX(scene.cellToScreen(cell).x)
 
 const hud = new Hud(app, {
   onMenu: () => (menu.isOpen ? resume() : openMenu('pause')),
@@ -208,6 +211,7 @@ function openMenu(mode: 'title' | 'pause'): void {
   if (stroke) finishStroke()
   press = null
   pausedAt = Date.now()
+  if (mode === 'pause') sfx('menuOpen')
   sound.setPaused(true)
   hud.setFps(null)
   menu.open(mode, { name: progress.businessName, hasSave: hasSave })
@@ -220,6 +224,7 @@ function resume(): void {
   menu.close()
   sound.unlock()
   sound.setPaused(false)
+  if (!wasTitle) sfx('menuClose')
   scene.rig.blockKeys = !!scene.inspecting
   // Parcels in the post don't arrive while the game is paused.
   const gap = Date.now() - pausedAt
@@ -246,6 +251,10 @@ function applySettings(what = 'all'): void {
     updateAutoNote()
   }
   if (what === 'all' || what === 'shadows') scene.setShadows(g.shadows)
+  if (what === 'all' || what === 'weather') {
+    scene.setWeather(settings.world.weather, what === 'all')
+    sound.setWeather(settings.world.weather, what === 'all')
+  }
   if (what === 'all' || what === 'fov') scene.rig.walkFov = g.fov
   if (what === 'all' || what === 'controls') {
     scene.rig.sensitivity = settings.controls.sensitivity
@@ -611,7 +620,8 @@ function grabFromBin(id: ComponentId): boolean {
   returnHand()
   setKnife(false)
   addStock(id, -1)
-  sfx('pick')
+  const binAt = scene.bins.binWorld(id)
+  sfx('pick', 1, binAt ? panX(scene.worldToScreen(binAt).x) : 0)
   hand = { type: id, rotation: lastRotation.get(id) ?? 0 }
   scene.setHeld(id, hand.rotation)
   refresh()
@@ -649,7 +659,7 @@ function placeHand(cell: GridPos): boolean {
   }
   pushUndo()
   placeComponent(board, hand.type, cell, hand.rotation)
-  sfx('place')
+  sfx('place', 1, panCell(cell))
   hand = null
   scene.setHeld(null)
   refresh()
@@ -666,7 +676,7 @@ function pickUpPart(cell: GridPos): boolean {
   }
   pushUndo()
   removeComponent(board, occupant.uid)
-  sfx('pick')
+  sfx('pick', 1, panCell(cell))
   // The part is still "out of the bin" while in hand: count it back for undo.
   hand = { type: occupant.type, rotation: occupant.rotation }
   scene.setHeld(occupant.type, occupant.rotation)
@@ -789,6 +799,7 @@ function buy(id: string): void {
   if (!res.ok) return
   const def = UPGRADE_BY_ID.get(id)
   ensureStock(progress)
+  if (def?.partIds?.length) sfx('unlock')
   if (def?.partIds?.length) hud.toast(`New bin on the bench: ${def.partIds.map((p) => COMPONENT_CATALOG[p].name).join(', ')}`, 'good')
   if (id === 'production_line') {
     prod.selected = prod.selected ?? Object.keys(blueprints)[0] ?? null
@@ -1232,11 +1243,11 @@ function finishStroke(): void {
     } else if (occupant) {
       removeComponent(board, occupant.uid)
       addStock(occupant.type, 1)
-      sfx('cut')
+      sfx('cut', 1, panCell(s.path[0]))
       sfx('return')
       s.changed = true
     } else if (removeTracesAt(board, s.path[0]) > 0) {
-      sfx('cut')
+      sfx('cut', 1, panCell(s.path[0]))
       s.changed = true
     }
   }
@@ -1264,21 +1275,21 @@ function extendStroke(cell: GridPos): void {
         if (s.added.has(key)) {
           removeTrace(board, cur, step)
           s.added.delete(key)
-          sfx('unwire')
+          sfx('unwire', 1, panCell(step))
           changed = true
         }
         s.path.pop()
       } else {
         if (addTrace(board, cur, step)) {
           s.added.add(segmentKey(cur, step))
-          sfx('wire')
+          sfx('wire', 1, panCell(step))
           changed = true
         }
         s.path.push(step)
       }
     } else {
       if (removeTrace(board, cur, step)) {
-        sfx('cut')
+        sfx('cut', 1, panCell(step))
         changed = true
       }
       s.path.push(step)
@@ -1553,6 +1564,15 @@ window.__bb = {
   menu: (open: boolean) => (open ? openMenu('pause') : resume()),
   menuOpen: () => menu.isOpen,
   audio: () => ({ unlocked: sound.unlocked }),
+  measure: (ms: number) => sound.measure(ms),
+  levels: (l: Partial<Settings['sound']>) => {
+    Object.assign(settings.sound, l)
+    applySettings('sound')
+  },
+  weather: (w: 'sunny' | 'rainy') => {
+    settings.world.weather = w
+    applySettings('weather')
+  },
   sfx: (n: SfxName) => sfx(n),
   settings: () => settings,
   stand: () => setScreenMode('walk'),

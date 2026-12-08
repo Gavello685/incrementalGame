@@ -39,16 +39,32 @@ player's browser (`localStorage`).
 **Esc** (or **P**, or the ☰ button) pauses the game: the shop stops, parcels in the
 post wait, and the menu opens. It has tabs for:
 
-- **Game**: back to work, read the bench manual, save, start over (click twice).
-- **Sound**: master, effects, and shop & street ambience, plus muting when the tab
-  is hidden. Every sound is synthesised with Web Audio (`src/audio/Sound.ts`), so
-  there are no audio files.
+- **Game**: back to work, read the bench manual, save, start over (click twice), and
+  the weather outside: **sunny** or **rainy**. Rain greys the sky and street, takes
+  the sun off the floor, streaks past the windows, beads and runs down the glass,
+  and brings its own sound (hiss, patter on the glass, gutter drips, the odd roll of
+  distant thunder).
+- **Sound**: master, music, effects, and shop, street & rain ambience, plus muting
+  when the tab is hidden.
 - **Graphics**: quality (Auto steps down on slow frames; Low, Medium, High and Ultra
   are fixed render resolutions), shadows, anti-aliasing (after a reload), walking
   field of view, and an FPS counter.
 - **Controls**: mouse sensitivity, invert vertical look, and a key reference.
 
-Settings are stored apart from the save, so starting over keeps them. Switching to
+Settings are stored apart from the save, so starting over keeps them.
+
+### Sound and music
+
+Everything you hear is synthesised with Web Audio, so there are no audio files:
+
+- `src/audio/Sound.ts`: effects through a small room reverb, with slight random pitch
+  and stereo placement from where on screen things happen; room tone, street
+  ambience (cars, birds) and rain. Per-effect trims were set by metering every sound
+  against the others.
+- `src/audio/Music.ts`: generative music. A soft electric piano over a warm pad and
+  bass plays slow four-chord progressions (I–vi–IV–V, I–iii–IV–iv and others) in
+  16-bar pieces, with a sparse pentatonic melody, then rests for 20–40 s before the
+  next piece in another key. The same piano plays the shop's chimes. Switching to
 another tab pauses the game too.
 
 ## How to play
@@ -144,8 +160,9 @@ Almost everything happens in the world rather than in menus.
   handmade order.
 - `src/scene/`: Three.js scene: camera rig, the shop room (`Shop.ts`), board view, part
   models, production line, procedural textures, desk papers (`Paper.ts`), part bins
-  and blank stacks (`PartBins.ts`) and the packing table (`PackingStation.ts`).
-- `src/audio/`: procedural sound effects and ambience.
+  and blank stacks (`PartBins.ts`), the packing table (`PackingStation.ts`) and the
+  weather (`Weather.ts`).
+- `src/audio/`: procedural sound effects, ambience, rain and generative music.
 - `src/config.ts`, `src/settings.ts`: release links and version; player settings.
 - `src/ui/`: the pause menu (`PauseMenu.ts`), the slim DOM HUD, readout tags (`Readouts.ts`) and what is printed on
   each paper (`paperContent.ts`).

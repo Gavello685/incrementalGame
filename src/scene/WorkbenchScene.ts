@@ -14,6 +14,7 @@ import { Paper } from './Paper.ts'
 import { makeWoodTexture } from './textures.ts'
 import { buildLampShade } from './Props.ts'
 import { STREET_FOG } from './Street.ts'
+import { Weather, type WeatherKind, type WeatherLights } from './Weather.ts'
 import { buildShop, ROOM, WINDOWS, WIN_Y0, WIN_Y1, type Shop } from './Shop.ts'
 import { RenderQuality, type Quality } from './Quality.ts'
 import { mergeStatic } from './mergeStatic.ts'
@@ -90,6 +91,8 @@ export class WorkbenchScene {
   private shadowsDirty = true
   private shadowClock = 0
   private lineKey = ''
+  private lights: WeatherLights | null = null
+  private weather: Weather
   private envMap: THREE.Texture
 
   constructor(host: HTMLElement, opts: { antialias?: boolean | null } = {}) {
@@ -175,6 +178,8 @@ export class WorkbenchScene {
     // Carried boards ride along with the camera.
     this.scene.add(this.camera)
 
+    this.weather = new Weather(this.scene, this.renderer, this.lights!, this.shop?.root.getObjectByName('street') ?? null)
+
     this.resize()
     window.addEventListener('resize', () => this.resize())
     new ResizeObserver(() => this.resize()).observe(host)
@@ -219,7 +224,8 @@ export class WorkbenchScene {
   }
 
   private buildRoom(): void {
-    this.scene.add(new THREE.HemisphereLight(0xfff3e2, 0x6b5440, 1.15))
+    const hemi = new THREE.HemisphereLight(0xfff3e2, 0x6b5440, 1.15)
+    this.scene.add(hemi)
 
     // Afternoon sun from the street side. Only the front wall casts its
     // shadow, so it falls through the windows as bright patches on the floor
@@ -246,6 +252,7 @@ export class WorkbenchScene {
     const fill = new THREE.PointLight(0xffe2bd, 4.2, 9, 1.2)
     fill.position.set(0.6, 2.35, 1.15)
     this.scene.add(fill)
+    this.lights = { hemi, sun, fill, lamp: null as unknown as THREE.SpotLight }
 
     this.shop = buildShop()
     this.scene.add(this.shop.root)
@@ -340,6 +347,7 @@ export class WorkbenchScene {
     spot.shadow.camera.far = 1.5
     spot.shadow.bias = -0.00015
     spot.shadow.normalBias = 0.001
+    if (this.lights) this.lights.lamp = spot
     this.scene.add(spot)
     this.scene.add(spot.target)
   }
@@ -729,6 +737,11 @@ export class WorkbenchScene {
     this.resize()
   }
 
+  /** Sunny or rainy outside; blends over a couple of seconds unless immediate. */
+  setWeather(kind: WeatherKind, immediate = false): void {
+    this.weather.set(kind, immediate)
+  }
+
   /** Start sharp and step down on slow frames. */
   setAutoQuality(): void {
     this.quality.set(2, false)
@@ -777,6 +790,7 @@ export class WorkbenchScene {
     this.boardView.update(dt)
     this.line.update(dt)
     this.packing.update(dt)
+    this.weather.update(dt)
     this.updatePapers(dt)
     this.updateHeld(dt)
     this.updateBoardDrop(dt)
