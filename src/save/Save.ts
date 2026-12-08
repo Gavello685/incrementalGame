@@ -127,8 +127,12 @@ export function loadGame(): SaveData | null {
 }
 
 export function clearSave(): void {
-  localStorage.removeItem(SAVE_KEY)
-  localStorage.removeItem(LEGACY_KEY)
+  try {
+    localStorage.removeItem(SAVE_KEY)
+    localStorage.removeItem(LEGACY_KEY)
+  } catch {
+    /* storage unavailable (private mode / sandbox) */
+  }
 }
 
 export function restoreFromSave(data: SaveData): GameSnapshot {

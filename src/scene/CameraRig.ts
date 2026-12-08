@@ -143,7 +143,14 @@ export class CameraRig {
     if (e.code === 'KeyH' || e.code === 'Home') this.resetView()
     if (e.code === 'KeyV' && this.mode === 'walk') {
       if (this.pointerLocked) document.exitPointerLock()
-      else void this.dom.requestPointerLock()
+      else {
+        try {
+          // Some embeds refuse pointer lock; fall back to right-drag look.
+          Promise.resolve(this.dom.requestPointerLock()).catch(() => {})
+        } catch {
+          /* ignore */
+        }
+      }
     }
     if (this.mode === 'bench' && isMoveKey(e.code)) this.onWalkAway?.()
   }
