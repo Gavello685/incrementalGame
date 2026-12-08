@@ -1,7 +1,7 @@
 import {
   COMPONENT_CATALOG,
+  rotateOffset,
   type ComponentId,
-  type ComponentDef,
 } from './Components.ts'
 
 export interface GridPos {
@@ -12,8 +12,11 @@ export interface GridPos {
 export interface PlacedComponent {
   uid: string
   type: ComponentId
+  /** Cell of pin 0. */
   origin: GridPos
-  /** Absolute pin cells for this placement. */
+  /** Quarter turns, 0..3. */
+  rotation: number
+  /** Absolute pin cells, in catalog pin order. */
   pinCells: GridPos[]
 }
 
@@ -47,40 +50,80 @@ export function cellKey(p: GridPos): string {
   return `${p.x},${p.y}`
 }
 
+export function parseCellKey(k: string): GridPos {
+  const [x, y] = k.split(',').map(Number)
+  return { x, y }
+}
+
 export function sameCell(a: GridPos, b: GridPos): boolean {
   return a.x === b.x && a.y === b.y
+}
+
+export function isAdjacent(a: GridPos, b: GridPos): boolean {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y) === 1
 }
 
 export function inBounds(board: BoardState, p: GridPos): boolean {
   return p.x >= 0 && p.y >= 0 && p.x < board.width && p.y < board.height
 }
 
-export function occupiedCells(board: BoardState): Set<string> {
-  const set = new Set<string>()
-  for (const c of board.components) {
-    const def = COMPONENT_CATALOG[c.type]
-    for (let dx = 0; dx < def.footprintW; dx++) {
-      for (let dy = 0; dy < def.footprintH; dy++) {
-        set.add(cellKey({ x: c.origin.x + dx, y: c.origin.y + dy }))
-      }
+/** Pin cells for a part placed with pin 0 at `origin`. */
+export function pinCellsFor(
+  type: ComponentId,
+  origin: GridPos,
+  rotation: number,
+): GridPos[] {
+  return COMPONENT_CATALOG[type].pins.map((pin) => {
+    const r = rotateOffset(pin.dx, pin.dy, rotation)
+    return { x: origin.x + r.dx, y: origin.y + r.dy }
+  })
+}
+
+/** Every cell covered by a part: the bounding box of its pins. */
+export function footprintCells(
+  type: ComponentId,
+  origin: GridPos,
+  rotation: number,
+): GridPos[] {
+  const pins = pinCellsFor(type, origin, rotation)
+  const xs = pins.map((p) => p.x)
+  const ys = pins.map((p) => p.y)
+  const cells: GridPos[] = []
+  for (let x = Math.min(...xs); x <= Math.max(...xs); x++) {
+    for (let y = Math.min(...ys); y <= Math.max(...ys); y++) {
+      cells.push({ x, y })
     }
   }
-  return set
+  return cells
+}
+
+export function occupiedCells(board: BoardState): Map<string, PlacedComponent> {
+  const map = new Map<string, PlacedComponent>()
+  for (const c of board.components) {
+    for (const cell of footprintCells(c.type, c.origin, c.rotation)) {
+      map.set(cellKey(cell), c)
+    }
+  }
+  return map
+}
+
+export function componentAt(
+  board: BoardState,
+  cell: GridPos,
+): PlacedComponent | null {
+  return occupiedCells(board).get(cellKey(cell)) ?? null
 }
 
 export function canPlace(
   board: BoardState,
   type: ComponentId,
   origin: GridPos,
+  rotation = 0,
 ): boolean {
-  const def = COMPONENT_CATALOG[type]
   const occ = occupiedCells(board)
-  for (let dx = 0; dx < def.footprintW; dx++) {
-    for (let dy = 0; dy < def.footprintH; dy++) {
-      const p = { x: origin.x + dx, y: origin.y + dy }
-      if (!inBounds(board, p)) return false
-      if (occ.has(cellKey(p))) return false
-    }
+  for (const p of footprintCells(type, origin, rotation)) {
+    if (!inBounds(board, p)) return false
+    if (occ.has(cellKey(p))) return false
   }
   return true
 }
@@ -89,25 +132,24 @@ export function placeComponent(
   board: BoardState,
   type: ComponentId,
   origin: GridPos,
+  rotation = 0,
 ): PlacedComponent | null {
-  if (!canPlace(board, type, origin)) return null
-  const def = COMPONENT_CATALOG[type]
-  const pinCells = def.pins.map((pin) => ({
-    x: origin.x + pin.dx,
-    y: origin.y + pin.dy,
-  }))
+  if (!canPlace(board, type, origin, rotation)) return null
   const placed: PlacedComponent = {
     uid: nextUid(),
     type,
     origin: { ...origin },
-    pinCells,
+    rotation: ((rotation % 4) + 4) % 4,
+    pinCells: pinCellsFor(type, origin, rotation),
   }
   board.components.push(placed)
   return placed
 }
 
-export function removeComponent(board: BoardState, uid: string): void {
+export function removeComponent(board: BoardState, uid: string): boolean {
+  const before = board.components.length
   board.components = board.components.filter((c) => c.uid !== uid)
+  return board.components.length !== before
 }
 
 export function clearBoard(board: BoardState): void {
@@ -128,18 +170,16 @@ export function addTrace(
   a: GridPos,
   b: GridPos,
 ): Trace | null {
-  if (sameCell(a, b)) return null
   if (!inBounds(board, a) || !inBounds(board, b)) return null
-  // Orthogonal neighbors only (Manhattan distance 1)
-  const dist = Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
-  if (dist !== 1) return null
+  if (!isAdjacent(a, b)) return null
   if (hasTrace(board, a, b)) return null
   const trace = { a: { ...a }, b: { ...b } }
   board.traces.push(trace)
   return trace
 }
 
-export function removeTrace(board: BoardState, a: GridPos, b: GridPos): void {
+export function removeTrace(board: BoardState, a: GridPos, b: GridPos): boolean {
+  const before = board.traces.length
   board.traces = board.traces.filter(
     (t) =>
       !(
@@ -147,131 +187,35 @@ export function removeTrace(board: BoardState, a: GridPos, b: GridPos): void {
         (sameCell(t.a, b) && sameCell(t.b, a))
       ),
   )
+  return board.traces.length !== before
 }
 
-/** Build adjacency for pads/cells connected by traces and through components. */
-export function buildNetGraph(board: BoardState): Map<string, Set<string>> {
-  const graph = new Map<string, Set<string>>()
-
-  const ensure = (k: string) => {
-    if (!graph.has(k)) graph.set(k, new Set())
-  }
-
-  const link = (a: string, b: string) => {
-    ensure(a)
-    ensure(b)
-    graph.get(a)!.add(b)
-    graph.get(b)!.add(a)
-  }
-
-  for (const t of board.traces) {
-    link(cellKey(t.a), cellKey(t.b))
-  }
-
-  // Component body connects its own pins together (idealized conductive package)
-  for (const c of board.components) {
-    for (let i = 0; i < c.pinCells.length; i++) {
-      for (let j = i + 1; j < c.pinCells.length; j++) {
-        link(cellKey(c.pinCells[i]), cellKey(c.pinCells[j]))
-      }
-    }
-  }
-
-  return graph
-}
-
-export function reachableFrom(
-  graph: Map<string, Set<string>>,
-  start: string,
-): Set<string> {
-  const seen = new Set<string>()
-  const stack = [start]
-  while (stack.length) {
-    const cur = stack.pop()!
-    if (seen.has(cur)) continue
-    seen.add(cur)
-    const neighbors = graph.get(cur)
-    if (!neighbors) continue
-    for (const n of neighbors) stack.push(n)
-  }
-  return seen
-}
-
-export interface ConnectivityReport {
-  poweredLoads: ComponentId[]
-  unpoweredLoads: ComponentId[]
-  hasPower: boolean
-  hasShort: boolean
-  poweredNets: Set<string>
+/** Remove every trace touching a pad. */
+export function removeTracesAt(board: BoardState, cell: GridPos): number {
+  const before = board.traces.length
+  board.traces = board.traces.filter(
+    (t) => !sameCell(t.a, cell) && !sameCell(t.b, cell),
+  )
+  return before - board.traces.length
 }
 
 /**
- * Power flows from any battery pin through traces/components.
- * A short is flagged when battery + and - share the same net without a load
- * isolating path — simplified: if both battery pins are on the same net AND
- * no passive/load sits as the only path (we treat direct pin short via traces
- * that connect + to - without going through another component as a short).
- *
- * Practical rule for this game: if the two pins of a battery are connected
- * purely by traces (ignoring the battery's own body link), that's a short.
+ * Orthogonal single steps from `from` toward `to` (x first, then y).
+ * Used to fill gaps when a fast drag skips cells.
  */
-export function analyzeConnectivity(board: BoardState): ConnectivityReport {
-  const graph = buildNetGraph(board)
-  const batteries = board.components.filter((c) => c.type === 'battery')
-  const loads = board.components.filter((c) => {
-    const tags = COMPONENT_CATALOG[c.type].tags
-    return tags.includes('load') || tags.includes('output')
-  })
-
-  const poweredNets = new Set<string>()
-  for (const bat of batteries) {
-    // Use positive pin as power source seed
-    const seed = cellKey(bat.pinCells[0])
-    for (const cell of reachableFrom(graph, seed)) {
-      poweredNets.add(cell)
-    }
+export function stepsBetween(from: GridPos, to: GridPos): GridPos[] {
+  const out: GridPos[] = []
+  let x = from.x
+  let y = from.y
+  while (x !== to.x) {
+    x += Math.sign(to.x - x)
+    out.push({ x, y })
   }
-
-  const poweredLoads: ComponentId[] = []
-  const unpoweredLoads: ComponentId[] = []
-  for (const load of loads) {
-    const anyPowered = load.pinCells.some((p) => poweredNets.has(cellKey(p)))
-    if (anyPowered) poweredLoads.push(load.type)
-    else unpoweredLoads.push(load.type)
+  while (y !== to.y) {
+    y += Math.sign(to.y - y)
+    out.push({ x, y })
   }
-
-  // Short detection: rebuild graph WITHOUT component body links, only traces
-  const traceOnly = new Map<string, Set<string>>()
-  const ensure = (k: string) => {
-    if (!traceOnly.has(k)) traceOnly.set(k, new Set())
-  }
-  const link = (a: string, b: string) => {
-    ensure(a)
-    ensure(b)
-    traceOnly.get(a)!.add(b)
-    traceOnly.get(b)!.add(a)
-  }
-  for (const t of board.traces) link(cellKey(t.a), cellKey(t.b))
-
-  let hasShort = false
-  for (const bat of batteries) {
-    if (bat.pinCells.length < 2) continue
-    const plus = cellKey(bat.pinCells[0])
-    const minus = cellKey(bat.pinCells[1])
-    const reach = reachableFrom(traceOnly, plus)
-    if (reach.has(minus)) {
-      hasShort = true
-      break
-    }
-  }
-
-  return {
-    poweredLoads,
-    unpoweredLoads,
-    hasPower: batteries.length > 0,
-    hasShort,
-    poweredNets,
-  }
+  return out
 }
 
 export function countTypes(board: BoardState): Map<ComponentId, number> {
@@ -282,43 +226,58 @@ export function countTypes(board: BoardState): Map<ComponentId, number> {
   return map
 }
 
-export function getDef(type: ComponentId): ComponentDef {
-  return COMPONENT_CATALOG[type]
+export interface SerializedBoard {
+  width: number
+  height: number
+  components: Array<{
+    uid: string
+    type: ComponentId
+    origin: GridPos
+    rotation?: number
+  }>
+  traces: Trace[]
 }
 
-export function serializeBoard(board: BoardState) {
+export function serializeBoard(board: BoardState): SerializedBoard {
   return {
     width: board.width,
     height: board.height,
     components: board.components.map((c) => ({
       uid: c.uid,
       type: c.type,
-      origin: c.origin,
+      origin: { ...c.origin },
+      rotation: c.rotation,
     })),
-    traces: board.traces.map((t) => ({ a: t.a, b: t.b })),
+    traces: board.traces.map((t) => ({ a: { ...t.a }, b: { ...t.b } })),
   }
 }
 
-export function deserializeBoard(data: {
-  width: number
-  height: number
-  components: Array<{ uid: string; type: ComponentId; origin: GridPos }>
-  traces: Trace[]
-}): BoardState {
+export function deserializeBoard(data: SerializedBoard): BoardState {
   const board = createBoard(data.width, data.height)
-  let maxUid = 0
+  let maxUid = uidCounter
   for (const c of data.components) {
-    const placed = placeComponent(board, c.type, c.origin)
+    if (!COMPONENT_CATALOG[c.type]) continue
+    const placed = placeComponent(board, c.type, c.origin, c.rotation ?? 0)
     if (placed) {
-      // restore uid if possible
       const num = Number(String(c.uid).replace(/\D/g, ''))
       if (!Number.isNaN(num)) maxUid = Math.max(maxUid, num)
       placed.uid = c.uid
     }
   }
-  for (const t of data.traces) {
-    addTrace(board, t.a, t.b)
-  }
+  for (const t of data.traces) addTrace(board, t.a, t.b)
   resetUidCounter(maxUid)
   return board
+}
+
+export function cloneBoard(board: BoardState): BoardState {
+  return {
+    width: board.width,
+    height: board.height,
+    components: board.components.map((c) => ({
+      ...c,
+      origin: { ...c.origin },
+      pinCells: c.pinCells.map((p) => ({ ...p })),
+    })),
+    traces: board.traces.map((t) => ({ a: { ...t.a }, b: { ...t.b } })),
+  }
 }

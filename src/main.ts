@@ -1,422 +1,702 @@
 import './ui/styles.css'
 import {
   addTrace,
-  analyzeConnectivity,
-  clearBoard,
+  canPlace,
+  componentAt,
   createBoard,
+  deserializeBoard,
+  footprintCells,
   placeComponent,
+  removeComponent,
   removeTrace,
+  removeTracesAt,
   sameCell,
+  serializeBoard,
+  stepsBetween,
   type BoardState,
   type GridPos,
+  type SerializedBoard,
 } from './game/Board.ts'
+import { COMPONENT_CATALOG, type ComponentId } from './game/Components.ts'
+import { analyzeCircuit, segmentKey, type CircuitReport } from './game/Circuit.ts'
 import {
-  computeShipPayout,
+  benchBoardSize,
+  billOfMaterials,
   createProgress,
-  findSynergies,
-  purchaseItem,
+  formatMoney,
+  level,
+  listPriceBom,
+  orderSlots,
+  purchaseUpgrade,
+  roundMoney,
+  starsFor,
+  unlockedParts,
+  UPGRADE_BY_ID,
   type GameProgress,
-  type ShopItem,
 } from './game/Economy.ts'
 import {
-  createOrderFromTemplate,
-  ORDER_TEMPLATES,
+  createOrder,
   pickNextOrder,
+  templateFor,
   validateOrder,
   type ActiveOrder,
+  type OrderValidation,
 } from './game/Orders.ts'
 import {
-  createAutomationState,
-  tickAutomation,
-  type AutomationState,
-} from './game/Automation.ts'
-import type { ComponentId } from './game/Components.ts'
+  createProductionState,
+  makeBlueprint,
+  offlineEarnings,
+  recordBlueprint,
+  tickProduction,
+  type Blueprint,
+  type ProductionState,
+} from './game/Production.ts'
 import { WorkbenchScene } from './scene/WorkbenchScene.ts'
-import { Hud, type InteractMode } from './ui/Hud.ts'
-import {
-  buildSavePayload,
-  clearSave,
-  loadGame,
-  restoreFromSave,
-  saveGame,
-} from './save/Save.ts'
+import { isTyping } from './scene/CameraRig.ts'
+import { Hud, type QuoteView, type ScreenMode, type Tool } from './ui/Hud.ts'
+import { buildSavePayload, clearSave, loadGame, restoreFromSave, saveGame } from './save/Save.ts'
 
 const app = document.querySelector<HTMLDivElement>('#app')
 if (!app) throw new Error('#app missing')
 
+// ── State ──────────────────────────────────────────────────────
+
 let progress: GameProgress = createProgress()
-let board: BoardState = createBoard(8, 6)
+let board: BoardState = createBoard()
 let orders: ActiveOrder[] = []
 let activeOrderId: string | null = null
-let selectedPart: ComponentId | null = 'battery'
-let mode: InteractMode = 'place'
-let traceAnchor: GridPos | null = null
-let automation: AutomationState = createAutomationState()
+let blueprints: Record<string, Blueprint> = {}
+let prod: ProductionState = createProductionState()
+
+let tool: Tool = 'place'
+let selectedPart: ComponentId = 'battery'
+let rotation = 0
+let screenMode: ScreenMode = 'walk'
+let hoverCell: GridPos | null = null
+let shipping = false
+let undoStack: SerializedBoard[] = []
+let circuit: CircuitReport = analyzeCircuit(board)
+let validation: OrderValidation | null = null
+
+interface Stroke {
+  kind: 'wire' | 'erase'
+  path: GridPos[]
+  added: Set<string>
+  before: SerializedBoard
+  changed: boolean
+}
+let stroke: Stroke | null = null
+
+// ── UI + scene ─────────────────────────────────────────────────
 
 const hud = new Hud(app, {
-  onSelectPart: (id) => {
-    selectedPart = id
-    hud.setStatus(id ? `Placing ${id}` : 'Select a part')
-  },
-  onModeChange: (m) => {
-    mode = m
-    traceAnchor = null
-    scene.highlightPad(null)
-    hud.setStatus(
-      m === 'place'
-        ? 'Place mode — tap a copper pad · H reset view'
-        : m === 'trace'
-          ? 'Trace mode — connect neighboring pads · H reset view'
-          : 'Erase mode — snip a trace · H reset view',
-    )
-  },
-  onShip: () => shipBoard(),
+  onSelectPart: (id) => selectPart(id),
+  onTool: (t) => setTool(t),
+  onRotate: () => rotate(),
+  onUndo: () => undo(),
   onClear: () => {
-    clearBoard(board)
-    refreshBoardView()
-    hud.toast('Board cleared')
+    if (!board.components.length && !board.traces.length) return
+    pushUndo()
+    const { w, h } = benchBoardSize(progress)
+    board = createBoard(w, h)
+    refresh()
+    hud.toast('Board cleared — Ctrl+Z to undo')
   },
-  onBuy: (item) => buyItem(item),
+  onShip: () => ship(),
   onSelectOrder: (id) => {
     activeOrderId = id
-    refreshUi()
+    refresh()
   },
-  onToggleAutomation: () => {
-    if (!progress.automationOwned) return
-    progress.automationEnabled = !progress.automationEnabled
-    hud.toast(
-      progress.automationEnabled ? 'Automation resumed' : 'Automation paused',
-    )
-    refreshUi()
+  onDeclineOrder: (id) => declineOrder(id),
+  onBuy: (id) => buy(id),
+  onProduce: (templateId) => {
+    prod.selected = templateId
+    hud.toast(`Line now building ${templateFor({ instanceId: '', templateId }).title}`, 'good')
+    persist()
   },
+  onToggleLine: () => {
+    prod.running = !prod.running
+    persist()
+  },
+  onSit: () => setScreenMode('bench'),
+  onStand: () => setScreenMode('walk'),
   onSave: () => {
     persist()
-    hud.toast('Game saved')
+    hud.toast('Game saved', 'good')
   },
-  onResetSave: () => {
+  onReset: () => {
     clearSave()
     hardReset()
-    hud.toast('Progress reset', true)
-  },
-  onPullBoard: () => {
-    pullBoard()
+    hud.toast('Progress reset', 'warn')
   },
 })
 
 const scene = new WorkbenchScene(hud.getThreeHost())
-scene.initBoardGrid(board.width, board.height)
-scene.setUnlockedParts(progress.unlockedParts)
+scene.rig.onWalkAway = () => setScreenMode('walk')
+hud.onLayoutChange = () => requestAnimationFrame(updateInsets)
 
-function pullBoard(): void {
-  scene.pullTestBoard()
-  hud.setBoardPresent(true)
-  hud.setStatus('Test board on the mat — place parts on the pads')
-  hud.toast('Pulled a blank test board')
+function updateInsets(): void {
+  scene.setInsets(hud.measureInsets())
 }
 
-function ensureBoardForInteract(): boolean {
-  if (scene.isBoardPresent()) return true
-  pullBoard()
-  return true
-}
-
-function ensureOrders(): void {
-  while (orders.length < progress.orderSlots) {
-    const exclude = orders.map((o) => o.templateId)
-    // First-ever order should be the tutorial nightlight when available.
-    if (progress.boardsShipped === 0 && orders.length === 0) {
-      const night = ORDER_TEMPLATES.find((t) => t.id === 'nightlight')
-      if (night) {
-        orders.push(createOrderFromTemplate(night))
-        continue
-      }
-    }
-    orders.push(pickNextOrder(progress.reputation, exclude))
-  }
-  if (!activeOrderId && orders.length) {
-    activeOrderId = orders[0].instanceId
-  }
-}
+// ── Core helpers ───────────────────────────────────────────────
 
 function activeOrder(): ActiveOrder | null {
   return orders.find((o) => o.instanceId === activeOrderId) ?? orders[0] ?? null
 }
 
-function refreshBoardView(): void {
-  const report = analyzeConnectivity(board)
-  const valid = activeOrder() ? validateOrder(board, activeOrder()!).ok : false
-  scene.syncBoard(board, report.poweredNets, valid)
-  refreshUi()
+function ensureOrders(): void {
+  const unlocked = unlockedParts(progress)
+  while (orders.length < orderSlots(progress)) {
+    if (progress.boardsShipped === 0 && !orders.some((o) => o.templateId === 'nightlight')) {
+      orders.push(createOrder('nightlight'))
+      continue
+    }
+    orders.push(pickNextOrder(progress.reputation, unlocked, orders.map((o) => o.templateId)))
+  }
+  if (!orders.some((o) => o.instanceId === activeOrderId)) {
+    activeOrderId = orders[0]?.instanceId ?? null
+  }
 }
 
-function refreshUi(): void {
+function resizeBoardIfEmpty(): void {
+  const { w, h } = benchBoardSize(progress)
+  if ((board.width !== w || board.height !== h) && !board.components.length && !board.traces.length) {
+    board = createBoard(w, h)
+  }
+}
+
+function buildQuote(): QuoteView | null {
   const order = activeOrder()
-  const validation = order ? validateOrder(board, order) : null
-  const synergies = findSynergies(board, progress.reputation)
-  hud.renderProgress(progress)
-  hud.renderInventory(progress.unlockedParts)
-  hud.renderOrders(orders, order?.instanceId ?? null, validation, synergies)
-  hud.renderShop(progress)
-  hud.renderFab(automation, progress)
-  hud.setBoardPresent(scene.isBoardPresent())
-  scene.syncFab(automation.stage, automation.progress, progress.automationOwned)
+  if (!order) return null
+  const t = templateFor(order)
+  const bom = billOfMaterials(progress, board)
+  const list = listPriceBom(board)
+  const profit = roundMoney(t.price - bom.total)
+  const affordable = progress.cash + t.price >= bom.total
+  const ok = !!validation?.ok
+  return {
+    bom,
+    price: t.price,
+    profit,
+    stars: starsFor(list, t.par),
+    par: t.par,
+    listBom: list,
+    hasParts: board.components.length > 0,
+    canShip: ok && affordable && !shipping,
+    reason: !board.components.length
+      ? 'Place some parts to get a quote.'
+      : !ok
+        ? `Not ready: ${validation?.problem ?? ''}`
+        : !affordable
+          ? 'You can’t cover the parts for this board yet.'
+          : null,
+  }
 }
 
-function buyItem(item: ShopItem): void {
-  const result = purchaseItem(progress, item)
-  hud.toast(result.message, !result.ok)
-  if (result.ok) {
-    ensureOrders()
-    scene.setUnlockedParts(progress.unlockedParts)
-    if (item.kind === 'automation') {
-      scene.setFabVisible(true)
+/** Re-simulate the board and push everything to the scene and HUD. */
+function refresh(): void {
+  circuit = analyzeCircuit(board)
+  const order = activeOrder()
+  validation = order ? validateOrder(board, templateFor(order), circuit) : null
+  scene.syncBoard(board, circuit)
+  scene.setUnlockedParts(unlockedParts(progress))
+  scene.setShippedCount(progress.boardsShipped)
+  hud.renderOrders(orders, order?.instanceId ?? null, blueprints)
+  hud.renderChecklist(validation)
+  hud.renderQuote(buildQuote())
+  hud.renderInventory(progress, unlockedParts(progress), selectedPart)
+  hud.renderStats(progress)
+  updateHoverVisuals()
+}
+
+function persist(): void {
+  saveGame(buildSavePayload({ progress, board, orders, activeOrderId, blueprints, production: prod }))
+}
+
+function pushUndo(snapshot: SerializedBoard = serializeBoard(board)): void {
+  undoStack.push(snapshot)
+  if (undoStack.length > 60) undoStack.shift()
+}
+
+function undo(): void {
+  const prev = undoStack.pop()
+  if (!prev) {
+    hud.toast('Nothing to undo')
+    return
+  }
+  board = deserializeBoard(prev)
+  refresh()
+}
+
+// ── Tools & modes ──────────────────────────────────────────────
+
+function setScreenMode(mode: ScreenMode): void {
+  if (screenMode === mode) return
+  screenMode = mode
+  stroke = null
+  hud.setScreenMode(mode)
+  scene.setCameraMode(mode)
+  requestAnimationFrame(updateInsets)
+  if (mode === 'walk') {
+    scene.setGhost(null, null, 0, true)
+    scene.setHover(null, null)
+  }
+  updateStatus()
+}
+
+function setTool(t: Tool): void {
+  tool = t
+  stroke = null
+  hud.setTool(t)
+  updateHoverVisuals()
+  updateStatus()
+}
+
+function selectPart(id: ComponentId): void {
+  if (!unlockedParts(progress).includes(id)) return
+  selectedPart = id
+  setTool('place')
+  hud.renderInventory(progress, unlockedParts(progress), selectedPart)
+}
+
+function cyclePart(dir: number): void {
+  const list = unlockedParts(progress)
+  const i = list.indexOf(selectedPart)
+  selectPart(list[(i + dir + list.length) % list.length])
+}
+
+function rotate(): void {
+  rotation = (rotation + 1) % 4
+  updateHoverVisuals()
+}
+
+function updateHoverVisuals(): void {
+  if (screenMode !== 'bench' || !hoverCell) {
+    scene.setGhost(null, null, 0, true)
+    scene.setHover(null, null)
+    return
+  }
+  if (tool === 'place') {
+    const occupant = componentAt(board, hoverCell)
+    if (occupant) {
+      scene.setGhost(null, null, 0, true)
+      scene.setHover(hoverCell, 'erase', footprintCells(occupant.type, occupant.origin, occupant.rotation))
+    } else {
+      scene.setGhost(selectedPart, hoverCell, rotation, canPlace(board, selectedPart, hoverCell, rotation))
+      scene.setHover(null, null)
+    }
+  } else if (tool === 'wire') {
+    scene.setGhost(null, null, 0, true)
+    scene.setHover(hoverCell, 'wire')
+  } else {
+    scene.setGhost(null, null, 0, true)
+    const occupant = componentAt(board, hoverCell)
+    scene.setHover(
+      hoverCell,
+      'erase',
+      occupant ? footprintCells(occupant.type, occupant.origin, occupant.rotation) : null,
+    )
+  }
+}
+
+function updateStatus(): void {
+  if (screenMode === 'walk') {
+    hud.setStatus('Click the desk or press E to sit down and build')
+    return
+  }
+  if (hoverCell) {
+    const occupant = componentAt(board, hoverCell)
+    if (occupant) {
+      const r = circuit.parts.get(occupant.uid)
+      const name = COMPONENT_CATALOG[occupant.type].name
+      hud.setStatus(`${name}: ${r?.message ?? ''}${tool === 'place' ? ' · click to pick up' : tool === 'erase' ? ' · click to remove' : ''}`)
+      return
     }
   }
-  refreshUi()
+  const def = COMPONENT_CATALOG[selectedPart]
+  hud.setStatus(
+    tool === 'place'
+      ? `Placing ${def.name} — ${def.description} (R rotates)`
+      : tool === 'wire'
+        ? 'Drag across pads to lay copper. Drag back to retract.'
+        : 'Click a part to remove it, or drag over copper to cut it.',
+  )
 }
 
-function shipBoard(): void {
-  const order = activeOrder()
-  if (!order) return
-  const validation = validateOrder(board, order)
-  if (!validation.ok) {
-    hud.toast('Order requirements not met', true)
+// ── Pointer input on the 3D view ──────────────────────────────
+
+const canvas = scene.renderer.domElement
+canvas.style.touchAction = 'none'
+
+canvas.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 0) return
+  if (screenMode === 'walk') {
+    if (scene.hitWorkArea(ev.clientX, ev.clientY)) setScreenMode('bench')
+    return
+  }
+  const cell = scene.pickCell(ev.clientX, ev.clientY)
+  if (!cell) return
+  hoverCell = cell
+  canvas.setPointerCapture(ev.pointerId)
+
+  if (tool === 'place') {
+    const occupant = componentAt(board, cell)
+    if (occupant) {
+      pushUndo()
+      removeComponent(board, occupant.uid)
+      selectedPart = occupant.type
+      rotation = occupant.rotation
+      hud.setStatus(`Picked up ${COMPONENT_CATALOG[occupant.type].name} — click to drop it`)
+      refresh()
+      return
+    }
+    if (!canPlace(board, selectedPart, cell, rotation)) {
+      hud.toast('That part doesn’t fit there — try rotating (R)', 'warn')
+      return
+    }
+    pushUndo()
+    placeComponent(board, selectedPart, cell, rotation)
+    refresh()
     return
   }
 
-  const payout = computeShipPayout(
-    board,
-    order,
-    validation,
+  stroke = {
+    kind: tool === 'wire' ? 'wire' : 'erase',
+    path: [cell],
+    added: new Set(),
+    before: serializeBoard(board),
+    changed: false,
+  }
+})
+
+canvas.addEventListener('pointermove', (ev) => {
+  if (screenMode === 'walk') {
+    canvas.style.cursor = scene.hitWorkArea(ev.clientX, ev.clientY) ? 'pointer' : 'default'
+    return
+  }
+  canvas.style.cursor = 'crosshair'
+  if (scene.rig.isLooking()) return
+  const cell = scene.pickCell(ev.clientX, ev.clientY)
+  const changedCell = !(cell && hoverCell && sameCell(cell, hoverCell)) && !(cell === null && hoverCell === null)
+  hoverCell = cell
+  if (stroke && cell) extendStroke(cell)
+  if (changedCell) {
+    updateHoverVisuals()
+    updateStatus()
+  }
+})
+
+canvas.addEventListener('pointerleave', () => {
+  if (stroke) return
+  hoverCell = null
+  updateHoverVisuals()
+})
+
+window.addEventListener('pointerup', (ev) => {
+  if (ev.button !== 0 || !stroke) return
+  const s = stroke
+  stroke = null
+  if (s.kind === 'erase' && s.path.length === 1) {
+    // A click (no drag) removes the part under the cursor, or the copper on a bare pad.
+    const occupant = componentAt(board, s.path[0])
+    if (occupant) {
+      removeComponent(board, occupant.uid)
+      s.changed = true
+    } else if (removeTracesAt(board, s.path[0]) > 0) {
+      s.changed = true
+    }
+  }
+  if (s.changed) {
+    pushUndo(s.before)
+    refresh()
+  } else if (s.kind === 'wire' && s.path.length === 1) {
+    hud.setStatus('Hold the mouse button and drag from pad to pad to draw copper')
+  }
+})
+
+function extendStroke(cell: GridPos): void {
+  const s = stroke!
+  const last = s.path[s.path.length - 1]
+  if (sameCell(last, cell)) return
+  let changed = false
+  for (const step of stepsBetween(last, cell)) {
+    const cur = s.path[s.path.length - 1]
+    const prev = s.path[s.path.length - 2]
+    if (s.kind === 'wire') {
+      if (prev && sameCell(prev, step)) {
+        const key = segmentKey(cur, step)
+        if (s.added.has(key)) {
+          removeTrace(board, cur, step)
+          s.added.delete(key)
+          changed = true
+        }
+        s.path.pop()
+      } else {
+        if (addTrace(board, cur, step)) {
+          s.added.add(segmentKey(cur, step))
+          changed = true
+        }
+        s.path.push(step)
+      }
+    } else {
+      if (removeTrace(board, cur, step)) changed = true
+      s.path.push(step)
+    }
+  }
+  if (changed) {
+    s.changed = true
+    refresh()
+  }
+}
+
+// ── Keyboard ───────────────────────────────────────────────────
+
+window.addEventListener('keydown', (e) => {
+  if (isTyping(e)) return
+  if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
+    e.preventDefault()
+    if (screenMode === 'bench') undo()
+    return
+  }
+  if (e.code === 'Escape') {
+    if (hud.isDrawerOpen()) hud.toggleDrawer(false)
+    else setScreenMode('walk')
+    return
+  }
+  if (e.code === 'KeyB') {
+    hud.toggleDrawer()
+    return
+  }
+  if (screenMode === 'walk') {
+    if (e.code === 'KeyE') setScreenMode('bench')
+    return
+  }
+  if (e.code === 'Digit1') setTool('place')
+  if (e.code === 'Digit2') setTool('wire')
+  if (e.code === 'Digit3') setTool('erase')
+  if (e.code === 'KeyR') rotate()
+  if (e.code === 'KeyQ') cyclePart(-1)
+  if (e.code === 'KeyE') cyclePart(1)
+})
+
+// ── Business actions ───────────────────────────────────────────
+
+function declineOrder(id: string): void {
+  const gone = orders.find((o) => o.instanceId === id)
+  if (!gone) return
+  orders = orders.filter((o) => o.instanceId !== id)
+  const replacement = pickNextOrder(
     progress.reputation,
+    unlockedParts(progress),
+    [gone.templateId, ...orders.map((o) => o.templateId)],
   )
-  progress.credits += payout.credits
-  progress.reputation += order.reputationGain
+  orders.push(replacement)
+  if (activeOrderId === id) activeOrderId = replacement.instanceId
+  hud.toast(`Passed on ${templateFor(gone).title}`)
+  refresh()
+  persist()
+}
+
+function ship(): void {
+  const order = activeOrder()
+  if (!order || shipping) return
+  const t = templateFor(order)
+  const v = validateOrder(board, t)
+  if (!v.ok) {
+    hud.toast(v.problem ?? 'Requirements not met', 'warn')
+    return
+  }
+  const bom = billOfMaterials(progress, board)
+  if (progress.cash + t.price < bom.total) {
+    hud.toast('Not enough cash to cover the parts', 'warn')
+    return
+  }
+  const list = listPriceBom(board)
+  const stars = starsFor(list, t.par)
+  const profit = roundMoney(t.price - bom.total)
+  progress.cash = roundMoney(progress.cash + profit)
+  progress.reputation += t.reputationGain + (stars - 1)
   progress.boardsShipped += 1
 
-  const synergyText =
-    payout.synergies.length > 0
-      ? ` · ${payout.synergies.map((s) => s.name).join(', ')}`
-      : ''
-  hud.toast(`Shipped +${payout.credits}¢${synergyText}`)
-  scene.playShipPulse()
-  hud.setStatus('Board shipped — pull another test board when ready')
-  hud.setBoardPresent(false)
+  const result = recordBlueprint(blueprints, makeBlueprint(t.id, board, list, stars))
+  if (level(progress, 'production_line') > 0 && !prod.selected) prod.selected = t.id
+  const bpNote =
+    result === 'new' ? ' · blueprint saved' : result === 'improved' ? ' · blueprint improved' : ''
+  hud.toast(
+    `Shipped ${t.title}: ${formatMoney(profit)} profit · ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}${bpNote}`,
+    'good',
+  )
 
+  shipping = true
   orders = orders.filter((o) => o.instanceId !== order.instanceId)
   activeOrderId = null
-  clearBoard(board)
   ensureOrders()
-  refreshBoardView()
+  hud.renderQuote(null)
+  scene.playShip(() => {
+    const { w, h } = benchBoardSize(progress)
+    board = createBoard(w, h)
+    undoStack = []
+    shipping = false
+    refresh()
+  })
+  refresh()
+  persist()
+}
+
+function buy(id: string): void {
+  const res = purchaseUpgrade(progress, id)
+  hud.toast(res.message, res.ok ? 'good' : 'warn')
+  if (!res.ok) return
+  const def = UPGRADE_BY_ID.get(id)
+  if (def?.partId) selectPart(def.partId)
+  if (id === 'production_line') {
+    prod.selected = prod.selected ?? Object.keys(blueprints)[0] ?? null
+  }
+  ensureOrders()
+  resizeBoardIfEmpty()
+  refresh()
   persist()
 }
 
 function hardReset(): void {
   progress = createProgress()
-  board = createBoard(8, 6)
+  board = createBoard()
   orders = []
   activeOrderId = null
+  blueprints = {}
+  prod = createProductionState()
+  undoStack = []
   selectedPart = 'battery'
-  mode = 'place'
-  traceAnchor = null
-  automation = createAutomationState()
-  scene.initBoardGrid(board.width, board.height)
-  scene.setFabVisible(false)
-  scene.setUnlockedParts(progress.unlockedParts)
-  scene.stowTestBoard()
+  rotation = 0
   ensureOrders()
-  hud.setSelectedPart(selectedPart)
-  hud.setMode(mode)
-  hud.setBoardPresent(false)
-  refreshBoardView()
+  setTool('place')
+  refresh()
 }
 
-function persist(): void {
-  saveGame(
-    buildSavePayload({
-      progress,
-      board,
-      orders,
-      selectedPart,
-      automation,
-    }),
-  )
+function lineLevels() {
+  return {
+    line: level(progress, 'production_line'),
+    pickPlace: level(progress, 'pick_place'),
+    solderFloat: level(progress, 'solder_float'),
+    qaJig: level(progress, 'qa_jig'),
+    conveyor: level(progress, 'conveyor'),
+  }
 }
 
-function tryLoad(): void {
+// ── Boot ───────────────────────────────────────────────────────
+
+function boot(): void {
   const data = loadGame()
-  if (!data) {
-    ensureOrders()
-    refreshBoardView()
-    return
+  if (data) {
+    const restored = restoreFromSave(data)
+    progress = restored.progress
+    board = restored.board
+    orders = restored.orders
+    activeOrderId = restored.activeOrderId
+    blueprints = restored.blueprints
+    prod = restored.production
+    const away = (Date.now() - data.savedAt) / 1000
+    const off = offlineEarnings(progress, prod, blueprints, away)
+    if (off.cash > 0) {
+      progress.cash = roundMoney(progress.cash + off.cash)
+      progress.boardsProduced += off.boards
+      prod.earned = roundMoney(prod.earned + off.cash)
+      setTimeout(
+        () => hud.toast(`While you were away the line built ${off.boards} boards: +${formatMoney(off.cash)}`, 'good'),
+        600,
+      )
+    }
   }
-  const restored = restoreFromSave(data)
-  progress = restored.progress
-  board = restored.board
-  orders = restored.orders
-  selectedPart = restored.selectedPart ?? 'battery'
-  automation = restored.automation
-  scene.initBoardGrid(board.width, board.height)
-  scene.setFabVisible(progress.automationOwned)
-  scene.setUnlockedParts(progress.unlockedParts)
-  if (board.components.length > 0 || board.traces.length > 0) {
-    scene.pullTestBoard()
-  }
+  resizeBoardIfEmpty()
   ensureOrders()
-  hud.setSelectedPart(selectedPart)
-  refreshBoardView()
-  hud.toast('Save restored')
+  setTool('place')
+  hud.setScreenMode('walk')
+  refresh()
+  updateStatus()
+  requestAnimationFrame(updateInsets)
 }
 
-const host = hud.getThreeHost()
-
-host.addEventListener('pointerdown', (ev) => {
-  // Left click only for board interaction (RMB is look)
-  if (ev.button !== 0) return
-  const pick = scene.pick(ev.clientX, ev.clientY)
-  if (!pick) {
-    // Clicking empty mat area can pull a board
-    return
-  }
-  ensureBoardForInteract()
-
-  if (mode === 'place') {
-    if (!selectedPart) {
-      hud.toast('Select a part first', true)
-      return
-    }
-    if (!progress.unlockedParts.includes(selectedPart)) return
-    const placed = placeComponent(board, selectedPart, pick.cell)
-    if (!placed) {
-      hud.toast('Cannot place there', true)
-      return
-    }
-    hud.setStatus(`Placed ${selectedPart}`)
-    refreshBoardView()
-    return
-  }
-
-  if (mode === 'trace') {
-    if (!traceAnchor) {
-      traceAnchor = pick.cell
-      scene.highlightPad(traceAnchor)
-      hud.setStatus(`Trace from (${traceAnchor.x},${traceAnchor.y})`)
-      return
-    }
-    if (sameCell(traceAnchor, pick.cell)) {
-      traceAnchor = null
-      scene.highlightPad(null)
-      return
-    }
-    const dist =
-      Math.abs(traceAnchor.x - pick.cell.x) +
-      Math.abs(traceAnchor.y - pick.cell.y)
-    if (dist !== 1) {
-      hud.toast('Traces must connect adjacent pads', true)
-      traceAnchor = pick.cell
-      scene.highlightPad(traceAnchor)
-      return
-    }
-    const t = addTrace(board, traceAnchor, pick.cell)
-    if (!t) {
-      hud.toast('Trace already exists', true)
-    } else {
-      hud.setStatus('Trace added')
-    }
-    traceAnchor = pick.cell
-    scene.highlightPad(traceAnchor)
-    refreshBoardView()
-    return
-  }
-
-  if (mode === 'erase') {
-    if (!traceAnchor) {
-      traceAnchor = pick.cell
-      scene.highlightPad(traceAnchor)
-      hud.setStatus('Select other end of trace to erase')
-      return
-    }
-    removeTrace(board, traceAnchor, pick.cell)
-    traceAnchor = null
-    scene.highlightPad(null)
-    hud.setStatus('Trace removed')
-    refreshBoardView()
-  }
-})
-
-tryLoad()
+boot()
 
 let last = performance.now()
 let saveTimer = 0
+let insetTimer = 0
 
 function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000)
   last = now
 
-  tickAutomation(automation, progress, dt)
-  scene.syncFab(automation.stage, automation.progress, progress.automationOwned)
-  hud.renderFab(automation, progress)
-  hud.renderProgress(progress)
+  const cashBefore = progress.cash
+  tickProduction(prod, progress, blueprints, dt)
+  scene.syncLine(lineLevels(), prod, prod.status)
+  hud.renderStats(progress)
+  hud.renderLineMini(progress, prod, blueprints)
+  hud.renderDrawer(progress, prod, blueprints)
+  if (progress.cash !== cashBefore) hud.renderQuote(buildQuote())
 
   saveTimer += dt
-  if (saveTimer > 15) {
+  if (saveTimer > 10) {
     saveTimer = 0
     persist()
+  }
+  insetTimer += dt
+  if (insetTimer > 0.5) {
+    insetTimer = 0
+    updateInsets()
   }
 
   scene.render(dt)
   requestAnimationFrame(frame)
 }
-
 requestAnimationFrame(frame)
 
+window.addEventListener('beforeunload', persist)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') persist()
+})
+
+// Console helpers for testing: window.__bb
 declare global {
   interface Window {
-    __pcb?: {
-      getState: () => {
-        credits: number
-        reputation: number
-        orders: number
-        parts: number
-        traces: number
-        boardPresent: boolean
-      }
-      ship: () => void
-      placeDemo: () => void
-      pullBoard: () => void
-    }
+    __bb?: Record<string, unknown>
   }
 }
-
-window.__pcb = {
-  getState: () => ({
-    credits: progress.credits,
+window.__bb = {
+  state: () => ({
+    cash: progress.cash,
     reputation: progress.reputation,
-    orders: orders.length,
+    shipped: progress.boardsShipped,
+    order: activeOrder()?.templateId,
     parts: board.components.length,
     traces: board.traces.length,
-    boardPresent: scene.isBoardPresent(),
+    valid: validation?.ok,
+    mode: screenMode,
   }),
-  ship: () => shipBoard(),
-  placeDemo: () => {
-    pullBoard()
-    clearBoard(board)
-    placeComponent(board, 'battery', { x: 1, y: 1 })
-    placeComponent(board, 'resistor', { x: 3, y: 1 })
-    placeComponent(board, 'led', { x: 5, y: 0 })
-    addTrace(board, { x: 2, y: 1 }, { x: 3, y: 1 })
-    addTrace(board, { x: 4, y: 1 }, { x: 5, y: 1 })
-    addTrace(board, { x: 5, y: 0 }, { x: 4, y: 0 })
-    addTrace(board, { x: 4, y: 0 }, { x: 3, y: 0 })
-    addTrace(board, { x: 3, y: 0 }, { x: 2, y: 0 })
-    addTrace(board, { x: 2, y: 0 }, { x: 1, y: 0 })
-    addTrace(board, { x: 1, y: 0 }, { x: 1, y: 1 })
-    const match =
-      orders.find((o) => o.templateId === 'nightlight') ??
-      orders.find((o) => validateOrder(board, o).ok) ??
-      orders[0]
-    if (match) activeOrderId = match.instanceId
-    refreshBoardView()
+  sit: () => setScreenMode('bench'),
+  stand: () => setScreenMode('walk'),
+  ship: () => ship(),
+  grant: (cash: number, rep: number) => {
+    progress.cash = roundMoney(progress.cash + cash)
+    progress.reputation += rep
+    refresh()
   },
-  pullBoard: () => pullBoard(),
+  order: (templateId: string) => {
+    const o = createOrder(templateId)
+    orders = [o, ...orders].slice(0, Math.max(1, orderSlots(progress)))
+    activeOrderId = o.instanceId
+    refresh()
+  },
+  layout: (parts: Array<[ComponentId, number, number, number]>, traces: Array<[[number, number], [number, number]]>) => {
+    pushUndo()
+    const { w, h } = benchBoardSize(progress)
+    board = createBoard(w, h)
+    for (const [type, x, y, r] of parts) placeComponent(board, type, { x, y }, r)
+    for (const [[ax, ay], [bx, by]] of traces) addTrace(board, { x: ax, y: ay }, { x: bx, y: by })
+    refresh()
+  },
+  buy: (id: string) => buy(id),
+  cell: (x: number, y: number) => scene.cellToScreen({ x, y }),
+  view: (x: number, z: number, yaw: number, pitch: number) => scene.rig.setWalkPose(x, z, yaw, pitch),
+  drawer: (open: boolean) => hud.toggleDrawer(open),
 }

@@ -1,125 +1,196 @@
 import * as THREE from 'three'
 
-export function makeWoodTexture(): THREE.CanvasTexture {
+function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas')
-  c.width = 1024
-  c.height = 1024
-  const ctx = c.getContext('2d')!
+  c.width = w
+  c.height = h
+  return [c, c.getContext('2d')!]
+}
 
+function finish(c: HTMLCanvasElement, repeat?: [number, number]): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(c)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.anisotropy = 8
+  if (repeat) {
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping
+    tex.repeat.set(repeat[0], repeat[1])
+  }
+  return tex
+}
+
+/** Deterministic noise so textures look the same every load. */
+function rng(seed: number): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+export function makeWoodTexture(): THREE.CanvasTexture {
+  const [c, ctx] = canvas(1024, 1024)
+  const rand = rng(7)
   const grad = ctx.createLinearGradient(0, 0, 1024, 0)
-  grad.addColorStop(0, '#c9a574')
-  grad.addColorStop(0.5, '#ddb888')
-  grad.addColorStop(1, '#c09460')
+  grad.addColorStop(0, '#c49a66')
+  grad.addColorStop(0.5, '#d6ae7b')
+  grad.addColorStop(1, '#bf9160')
   ctx.fillStyle = grad
   ctx.fillRect(0, 0, 1024, 1024)
 
-  for (let i = 0; i < 70; i++) {
-    const y = (i / 70) * 1024
-    ctx.strokeStyle = `rgba(96, 58, 24, ${0.06 + (i % 5) * 0.025})`
-    ctx.lineWidth = 1.5 + (i % 5)
+  // Plank seams
+  ctx.fillStyle = 'rgba(80, 48, 20, 0.25)'
+  for (const y of [0, 341, 682]) ctx.fillRect(0, y, 1024, 3)
+
+  for (let i = 0; i < 90; i++) {
+    const y = rand() * 1024
+    ctx.strokeStyle = `rgba(96, 58, 24, ${0.04 + rand() * 0.08})`
+    ctx.lineWidth = 0.8 + rand() * 3
     ctx.beginPath()
     ctx.moveTo(0, y)
-    for (let x = 0; x <= 1024; x += 12) {
-      ctx.lineTo(x, y + Math.sin(x * 0.035 + i * 0.6) * 5 + Math.sin(x * 0.01) * 8)
+    const f = 0.004 + rand() * 0.01
+    const a = 2 + rand() * 6
+    for (let x = 0; x <= 1024; x += 8) {
+      ctx.lineTo(x, y + Math.sin(x * f + i) * a)
     }
     ctx.stroke()
   }
-
-  // Knots
-  for (const [kx, ky, r] of [
-    [220, 300, 28],
-    [780, 640, 22],
-    [480, 820, 18],
-  ] as const) {
-    const g = ctx.createRadialGradient(kx, ky, 2, kx, ky, r)
-    g.addColorStop(0, 'rgba(120, 72, 30, 0.35)')
-    g.addColorStop(1, 'rgba(120, 72, 30, 0)')
+  for (let i = 0; i < 3; i++) {
+    const kx = rand() * 1024
+    const ky = rand() * 1024
+    const r = 10 + rand() * 18
+    const g = ctx.createRadialGradient(kx, ky, 1, kx, ky, r)
+    g.addColorStop(0, 'rgba(110, 66, 28, 0.45)')
+    g.addColorStop(1, 'rgba(110, 66, 28, 0)')
     ctx.fillStyle = g
     ctx.beginPath()
-    ctx.arc(kx, ky, r, 0, Math.PI * 2)
+    ctx.ellipse(kx, ky, r * 1.8, r, 0, 0, Math.PI * 2)
     ctx.fill()
   }
-
-  const tex = new THREE.CanvasTexture(c)
-  tex.colorSpace = THREE.SRGBColorSpace
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping
-  tex.repeat.set(2.2, 1.6)
-  tex.anisotropy = 8
-  return tex
+  return finish(c, [1.6, 1.2])
 }
 
-export function makePcbTexture(width: number, height: number): THREE.CanvasTexture {
-  const px = 96
-  const c = document.createElement('canvas')
-  c.width = width * px
-  c.height = height * px
-  const ctx = c.getContext('2d')!
+/**
+ * Solder-mask top for the protoboard. `cell` and `margin` are in meters and
+ * map the canvas onto the full board outline.
+ */
+export function makePcbTexture(
+  width: number,
+  height: number,
+  cell: number,
+  margin: number,
+): THREE.CanvasTexture {
+  const ppm = 96 / cell
+  const wM = (width - 1) * cell + 2 * margin
+  const hM = (height - 1) * cell + 2 * margin
+  const [c, ctx] = canvas(Math.round(wM * ppm), Math.round(hM * ppm))
+  const rand = rng(width * 31 + height)
+  const px = (m: number) => m * ppm
+  const cx = (x: number) => px(margin + x * cell)
+  const cy = (y: number) => px(margin + y * cell)
 
-  ctx.fillStyle = '#178a52'
+  ctx.fillStyle = '#16804d'
   ctx.fillRect(0, 0, c.width, c.height)
-
-  // Fiberglass flecks
-  for (let i = 0; i < 2200; i++) {
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(0,0,0,0.035)' : 'rgba(255,255,255,0.03)'
-    ctx.fillRect(Math.random() * c.width, Math.random() * c.height, 2, 2)
+  const sheen = ctx.createLinearGradient(0, 0, c.width, c.height)
+  sheen.addColorStop(0, 'rgba(255,255,255,0.05)')
+  sheen.addColorStop(1, 'rgba(0,0,0,0.08)')
+  ctx.fillStyle = sheen
+  ctx.fillRect(0, 0, c.width, c.height)
+  for (let i = 0; i < 3000; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(0,0,0,0.04)' : 'rgba(255,255,255,0.035)'
+    ctx.fillRect(rand() * c.width, rand() * c.height, 2, 2)
   }
 
-  // Copper pour hint around edges
-  ctx.strokeStyle = 'rgba(196, 140, 60, 0.18)'
-  ctx.lineWidth = 10
-  ctx.strokeRect(12, 12, c.width - 24, c.height - 24)
-
-  ctx.strokeStyle = 'rgba(236, 245, 232, 0.28)'
-  ctx.lineWidth = 1.5
-  for (let x = 0; x <= width; x++) {
-    ctx.beginPath()
-    ctx.moveTo(x * px + 0.5, 18)
-    ctx.lineTo(x * px + 0.5, c.height - 18)
-    ctx.stroke()
+  // Silkscreen: soft square around each pad and row/column labels.
+  ctx.strokeStyle = 'rgba(235, 245, 230, 0.14)'
+  ctx.lineWidth = 2
+  const half = px(cell) * 0.42
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      ctx.strokeRect(cx(x) - half, cy(y) - half, half * 2, half * 2)
+    }
   }
-  for (let y = 0; y <= height; y++) {
-    ctx.beginPath()
-    ctx.moveTo(18, y * px + 0.5)
-    ctx.lineTo(c.width - 18, y * px + 0.5)
-    ctx.stroke()
+  ctx.fillStyle = 'rgba(240, 248, 236, 0.82)'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = `bold ${Math.round(px(cell) * 0.26)}px sans-serif`
+  for (let x = 0; x < width; x++) {
+    ctx.fillText(String.fromCharCode(65 + x), cx(x), px(margin) * 0.42)
   }
+  for (let y = 0; y < height; y++) {
+    ctx.fillText(String(y + 1), px(margin) * 0.42, cy(y))
+  }
+  ctx.textAlign = 'right'
+  ctx.font = `bold ${Math.round(px(cell) * 0.22)}px Georgia, serif`
+  ctx.fillText('BLINKY BENCH · PROTO', c.width - px(margin) * 0.5, c.height - px(margin) * 0.42)
 
-  ctx.fillStyle = 'rgba(245, 250, 240, 0.75)'
-  ctx.font = 'bold 22px Georgia, serif'
-  ctx.fillText('BLINKY BENCH', 24, 34)
-  ctx.font = '14px sans-serif'
-  ctx.fillText('PROTO  ·  handmade boards', 24, c.height - 20)
+  // Board outline in silk.
+  ctx.strokeStyle = 'rgba(240, 248, 236, 0.4)'
+  ctx.lineWidth = 3
+  ctx.strokeRect(px(margin) * 0.72, px(margin) * 0.72, c.width - px(margin) * 1.44, c.height - px(margin) * 1.44)
 
-  // Cute silk doodle
-  ctx.beginPath()
-  ctx.arc(c.width - 48, 36, 10, 0, Math.PI * 2)
-  ctx.fillStyle = 'rgba(255, 230, 120, 0.55)'
-  ctx.fill()
-
-  const tex = new THREE.CanvasTexture(c)
-  tex.colorSpace = THREE.SRGBColorSpace
-  tex.anisotropy = 8
-  return tex
+  return finish(c)
 }
 
 export function makePegboardTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas')
-  c.width = 512
-  c.height = 512
-  const ctx = c.getContext('2d')!
-  ctx.fillStyle = '#e7d3b0'
+  const [c, ctx] = canvas(512, 512)
+  ctx.fillStyle = '#e8d6b6'
   ctx.fillRect(0, 0, 512, 512)
-  ctx.fillStyle = 'rgba(80, 55, 30, 0.32)'
-  for (let y = 24; y < 512; y += 32) {
-    for (let x = 24; x < 512; x += 32) {
+  for (let y = 16; y < 512; y += 32) {
+    for (let x = 16; x < 512; x += 32) {
+      ctx.fillStyle = 'rgba(60, 40, 20, 0.38)'
       ctx.beginPath()
-      ctx.arc(x, y, 3.6, 0, Math.PI * 2)
+      ctx.arc(x, y, 3.8, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)'
+      ctx.beginPath()
+      ctx.arc(x + 0.8, y + 1.6, 3.8, 0, Math.PI)
       ctx.fill()
     }
   }
-  const tex = new THREE.CanvasTexture(c)
-  tex.colorSpace = THREE.SRGBColorSpace
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping
-  tex.repeat.set(4, 2.5)
-  return tex
+  return finish(c, [5, 2.6])
+}
+
+export function makeFloorTexture(): THREE.CanvasTexture {
+  const [c, ctx] = canvas(1024, 1024)
+  const rand = rng(99)
+  ctx.fillStyle = '#cfc6b8'
+  ctx.fillRect(0, 0, 1024, 1024)
+  // Large tiles with soft variation.
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) {
+      const l = 74 + rand() * 6
+      ctx.fillStyle = `hsl(35, 14%, ${l}%)`
+      ctx.fillRect(x * 256 + 2, y * 256 + 2, 252, 252)
+    }
+  }
+  for (let i = 0; i < 6000; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(0,0,0,0.035)' : 'rgba(255,255,255,0.05)'
+    ctx.fillRect(rand() * 1024, rand() * 1024, 2, 2)
+  }
+  return finish(c, [8, 8])
+}
+
+export function makeBeltTexture(): THREE.CanvasTexture {
+  const [c, ctx] = canvas(256, 64)
+  ctx.fillStyle = '#2a2e35'
+  ctx.fillRect(0, 0, 256, 64)
+  ctx.fillStyle = '#353a42'
+  for (let x = 0; x < 256; x += 32) ctx.fillRect(x, 0, 12, 64)
+  return finish(c, [8, 1])
+}
+
+export function makeSignTexture(title: string, subtitle: string): THREE.CanvasTexture {
+  const [c, ctx] = canvas(512, 160)
+  ctx.fillStyle = '#243447'
+  ctx.beginPath()
+  ctx.roundRect(0, 0, 512, 160, 28)
+  ctx.fill()
+  ctx.fillStyle = '#ffd56b'
+  ctx.font = 'bold 54px Georgia, serif'
+  ctx.textAlign = 'center'
+  ctx.fillText(title, 256, 72)
+  ctx.fillStyle = '#dce6f2'
+  ctx.font = '600 30px sans-serif'
+  ctx.fillText(subtitle, 256, 124)
+  return finish(c)
 }
