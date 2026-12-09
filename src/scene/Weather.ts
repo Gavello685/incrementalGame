@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { ROOM, WINDOWS, WIN_Y0, WIN_Y1 } from './Shop.ts'
+import { ROOM, SASH_Z, WINDOWS, windowPanes } from './Shop.ts'
 import { STREET_FOG } from './Street.ts'
 
 export type WeatherKind = 'sunny' | 'rainy'
@@ -122,13 +122,11 @@ export class Weather {
     ;(street ?? scene).add(this.rain)
 
     this.glassMat = glassMaterial()
-    const z = ROOM.z1 + 0.14 * 0.55 - 0.006
+    // One quad per pane, just outside the sash, so the frame and bars stand
+    // in front of the water the way they would on a real window.
+    const z = ROOM.z1 + SASH_Z + 0.037
     for (const [wa, wb] of WINDOWS) {
-      const ww = wb - wa
-      const wh = WIN_Y1 - WIN_Y0
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(ww - 0.06, wh - 0.04), this.glassMat)
-      m.position.set((wa + wb) / 2, (WIN_Y0 + WIN_Y1) / 2, z)
-      m.rotation.y = Math.PI
+      const m = new THREE.Mesh(paneGeometry(windowPanes(wa, wb), z), this.glassMat)
       m.userData.dynamic = true
       m.userData.noAO = true
       m.renderOrder = 2
@@ -284,64 +282,104 @@ function rainMaterial(): THREE.ShaderMaterial {
 
 // ── Drops on the window glass ─────────────────────────────────
 
+/** Pane quads; each corner carries its pane's local position in metres and a seed. */
+function paneGeometry(panes: Array<[number, number, number, number]>, z: number): THREE.BufferGeometry {
+  const pos: number[] = []
+  const local: number[] = []
+  const pane: number[] = []
+  const index: number[] = []
+  panes.forEach(([x0, y0, x1, y1], i) => {
+    const w = x1 - x0
+    const h = y1 - y0
+    const base = pos.length / 3
+    for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+      pos.push(x0 + u * w, y0 + v * h, z)
+      local.push(u * w, v * h)
+      pane.push(w, h, i * 7.31 + x0 * 3.7)
+    }
+    // Wound to face the room.
+    index.push(base, base + 2, base + 1, base, base + 3, base + 2)
+  })
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.setAttribute('aLocal', new THREE.Float32BufferAttribute(local, 2))
+  g.setAttribute('aPane', new THREE.Float32BufferAttribute(pane, 3))
+  g.setIndex(index)
+  return g
+}
+
 function glassMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     fog: false,
+    side: THREE.DoubleSide,
     uniforms: { uTime: { value: 0 }, uAmount: { value: 0 } },
     vertexShader: /* glsl */ `
-      varying vec2 vP;
+      attribute vec2 aLocal;
+      attribute vec3 aPane;
+      varying vec2 vL;
+      varying vec3 vPane;
       void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vP = wp.xy;
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        vL = aLocal;
+        vPane = aPane;
+        gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uAmount;
-      varying vec2 vP;
+      varying vec2 vL;
+      varying vec3 vPane;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
       // Beads clinging to the glass, appearing and fading on their own clocks.
       // Returns body (x) and highlight (y).
-      vec2 beads(vec2 p, float scale) {
+      vec2 beads(vec2 p, float scale, float seed) {
         vec2 g = p * scale;
-        vec2 id = floor(g);
+        vec2 id = floor(g) + seed;
         vec2 f = fract(g) - 0.5;
         float h = hash(id);
-        vec2 o = (vec2(hash(id + 1.7), hash(id + 4.3)) - 0.5) * 0.6;
+        vec2 o = (vec2(hash(id + 1.7), hash(id + 4.3)) - 0.5) * 0.5;
         float life = fract(uTime * (0.04 + h * 0.06) + h * 7.0);
         float r = (0.07 + 0.07 * hash(id + 9.1)) * smoothstep(0.0, 0.15, life) * smoothstep(1.0, 0.8, life);
         vec2 q = (f - o) * vec2(1.0, 0.85);
-        float d = length(q);
-        float body = smoothstep(r, r * 0.7, d) * step(0.5, h);
+        float body = smoothstep(r, r * 0.7, length(q)) * step(0.5, h);
         float hl = smoothstep(r * 0.4, 0.0, length(q - vec2(-0.3, 0.35) * r)) * body;
         return vec2(body, hl);
       }
 
-      // Runners: a drop sliding down its lane, leaving a thin wet trail.
-      vec2 runners(vec2 p, float scale) {
-        vec2 g = vec2(p.x * scale, p.y * scale * 0.25);
-        vec2 id = vec2(floor(g.x), 0.0);
-        float h = hash(id);
-        float lane = fract(g.x) - 0.5 - (hash(id + 2.0) - 0.5) * 0.5;
-        float fall = fract(-uTime * (0.06 + h * 0.1) + h * 9.0);
-        float y = fract(g.y);
-        float wob = lane + sin(g.y * 6.0 + h * 10.0) * 0.05;
-        vec2 q = vec2(wob, (y - fall) * 3.0);
-        float drop = smoothstep(0.12, 0.08, length(q));
-        float hl = smoothstep(0.05, 0.0, length(q - vec2(-0.035, 0.04))) * drop;
-        float trail = smoothstep(0.03, 0.0, abs(wob)) * step(fall, y) * smoothstep(0.5, 0.0, y - fall) * 0.45;
-        float on = step(0.62, h);
+      // Runners: now and then a drop lets go at the top of a lane, slides to
+      // the bottom of its pane and leaves a wet trail that dries behind it.
+      vec2 runners(vec2 p, vec2 size, float seed) {
+        const float LANE = 0.07;
+        float lanes = max(1.0, floor(size.x / LANE));
+        float li = clamp(floor(p.x / size.x * lanes), 0.0, lanes - 1.0);
+        float cx = (li + 0.5) / lanes * size.x;
+        float h = hash(vec2(li, seed));
+        float period = 5.0 + h * 7.0;
+        float t = uTime / period + h * 13.0;
+        float k = floor(t);
+        float u = fract(t);
+        vec2 kid = vec2(li + k * 17.0, seed);
+        float on = step(0.45, hash(kid));
+        // Wander a little across the lane, and slide faster as it goes.
+        float x0 = cx + (hash(kid + 3.1) - 0.5) * LANE * 0.5;
+        float wob = sin(p.y * 38.0 + hash(kid + 5.2) * 6.3) * 0.003;
+        float start = size.y * (0.75 + 0.25 * hash(kid + 7.7));
+        float yDrop = start - (start + 0.03) * smoothstep(0.0, 0.7, u) * smoothstep(0.0, 0.7, u);
+        vec2 q = vec2(p.x - x0 - wob, p.y - yDrop);
+        float drop = smoothstep(1.0, 0.7, length(q / vec2(0.007, 0.0095)));
+        float hl = smoothstep(0.0035, 0.0, length(q - vec2(-0.002, 0.003))) * drop;
+        float inTrail = step(yDrop, p.y) * step(p.y, start);
+        float trail = smoothstep(0.0028, 0.0008, abs(q.x)) * inTrail * (1.0 - u) * 0.6;
         return vec2(max(drop, trail) * on, hl * on);
       }
 
       void main() {
-        vec2 a = beads(vP, 30.0);
-        vec2 b = beads(vP + 3.1, 19.0);
-        vec2 c = runners(vP, 8.0);
+        vec2 a = beads(vL, 30.0, vPane.z);
+        vec2 b = beads(vL + 3.1, 19.0, vPane.z + 2.0);
+        vec2 c = runners(vL, vPane.xy, vPane.z);
         float body = clamp(a.x + b.x + c.x, 0.0, 1.0);
         float hl = clamp(a.y + b.y + c.y, 0.0, 1.0);
         // Water bends the darker street below into each drop; a speck of sky

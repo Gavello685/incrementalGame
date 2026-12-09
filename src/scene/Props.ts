@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { lcdTexture, openSignTexture } from './shopTextures.ts'
+import { lcdTexture, openSignTexture, solderLcdTexture } from './shopTextures.ts'
 
 /**
  * Detailed props for the shop: the desk chair, the tools on the pegboard,
@@ -116,11 +116,13 @@ export function buildDeskChair(): THREE.Group {
   seam.rotation.x = Math.PI / 2
 
   // Back: a curved spine from under the seat to a bent, upholstered back.
-  tube([v(0, 0.48, 0.12), v(0, 0.49, 0.25), v(0, 0.56, 0.31), v(0, 0.68, 0.32)], 0.02, shell, g, 20, 10)
+  tube([v(0, 0.48, 0.1), v(0, 0.49, 0.25), v(0, 0.56, 0.31), v(0, 0.69, 0.33)], 0.02, shell, g, 20, 10)
   const back = new THREE.Group()
   back.position.set(0, 0.88, 0.3)
   back.rotation.x = 0.12
   g.add(back)
+  // Mounting plate where the spine meets the back, so its end is never seen.
+  mesh(rbox(0.11, 0.15, 0.035, 0.01), shell, back, 0, -0.19, 0.05)
   const pad = bend(rbox(0.44, 0.46, 0.055, 0.026, 5), 0.5)
   mesh(pad, fabric, back, 0, 0, 0)
   const backShell = bend(rbox(0.46, 0.48, 0.03, 0.014, 4), 0.5)
@@ -380,7 +382,7 @@ export function buildPegboardTools(z: number): THREE.Group {
 
 // ── Jars of parts ────────────────────────────────────────────────
 
-type PartKind = 'led-red' | 'led-yellow' | 'led-blue' | 'led-green' | 'resistor' | 'electrolytic' | 'ceramic'
+export type PartKind = 'led-red' | 'led-yellow' | 'led-blue' | 'led-green' | 'resistor' | 'electrolytic' | 'ceramic'
 const JAR_CONTENTS: PartKind[] = ['led-red', 'led-yellow', 'led-blue', 'led-green', 'resistor', 'electrolytic', 'ceramic']
 
 function seeded(seed: number): () => number {
@@ -453,6 +455,23 @@ function buildPartPile(kind: PartKind, count: number, radius: number, height: nu
     part.position.set(Math.cos(a) * rad, y, Math.sin(a) * rad)
     part.rotation.set(r() * Math.PI * 2, r() * Math.PI * 2, r() * Math.PI * 2)
     g.add(part)
+  }
+  return g
+}
+
+/**
+ * A drift of one kind of part across the floor of a parts bin, deeper at the
+ * back (−x). `len` runs along x, `width` along z. Origin on the bin floor.
+ */
+export function buildPartHeap(kind: PartKind, count: number, len: number, width: number, height: number, seed: number): THREE.Group {
+  const g = buildPartPile(kind, count, 1, 1, seed)
+  const r = seeded(seed + 101)
+  for (const part of g.children) {
+    const u = r()
+    const x = (u * u - 0.5) * len
+    const depth = height * (0.25 + 0.75 * (1 - u)) * r()
+    part.position.set(x, 0.003 + depth, (r() - 0.5) * width)
+    part.scale.setScalar(1.4)
   }
   return g
 }
@@ -693,5 +712,135 @@ export function buildLampShade(color: number): THREE.Group {
   g.traverse((o) => {
     if (o instanceof THREE.Mesh) o.receiveShadow = true
   })
+  return g
+}
+
+// ── Whiteboard marker ────────────────────────────────────────────
+
+/** A dry-wipe marker lying along z: barrel, coloured cap with a clip, end plug. Origin at its middle. */
+export function buildMarker(color: number): THREE.Group {
+  const g = new THREE.Group()
+  const ink = std(color, 0.45)
+  const barrel = std(0xeeeeea, 0.4)
+  const along = (geo: THREE.BufferGeometry) => geo.rotateX(Math.PI / 2)
+  // Barrel with a printed colour band.
+  mesh(along(new THREE.CylinderGeometry(0.0085, 0.0085, 0.085, 16)), barrel, g, 0, 0, -0.008)
+  mesh(along(new THREE.CylinderGeometry(0.0087, 0.0087, 0.03, 16)), ink, g, 0, 0, -0.01)
+  // End plug.
+  mesh(along(new THREE.CylinderGeometry(0.0075, 0.0082, 0.008, 16)), ink, g, 0, 0, -0.0545)
+  // Cap: wider, rounded end, with a clip along the top.
+  mesh(along(new THREE.CylinderGeometry(0.0095, 0.0095, 0.04, 16)), ink, g, 0, 0, 0.053)
+  mesh(new THREE.SphereGeometry(0.0095, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2), ink, g, 0, 0, 0.073)
+  mesh(rbox(0.004, 0.004, 0.034, 0.0015), ink, g, 0, 0.0105, 0.05)
+  return g
+}
+
+// ── Soldering station ────────────────────────────────────────────
+
+/**
+ * Soldering station: a control unit with a temperature readout and dial,
+ * the iron resting in a spring holder, and a tray with a damp sponge.
+ * Origin on the desk at the unit's centre; the front faces +z. The holder
+ * sits to the unit's right (+x).
+ */
+export function buildSolderStation(): THREE.Group {
+  const g = new THREE.Group()
+  g.name = 'solder-station'
+  const case_ = std(0x2f6fb5, 0.45)
+  const dark = std(0x1d2128, 0.5)
+  const W = 0.1
+  const H = 0.07
+  const D = 0.11
+  mesh(rbox(W, H, D, 0.008), case_, g, 0, H / 2, 0)
+  mesh(rbox(W - 0.008, H - 0.008, 0.004, 0.002), dark, g, 0, H / 2, D / 2)
+  // Readout and dial on the front panel.
+  mesh(new THREE.PlaneGeometry(0.05, 0.025), new THREE.MeshBasicMaterial({ map: solderLcdTexture(), toneMapped: false }), g, -0.012, H * 0.62, D / 2 + 0.0025)
+  const dial = mesh(new THREE.CylinderGeometry(0.011, 0.012, 0.012, 20).rotateX(Math.PI / 2), std(0xe8e2d6, 0.4), g, 0.026, H * 0.36, D / 2 + 0.008)
+  dial.rotation.z = 0.6
+  mesh(new THREE.BoxGeometry(0.0025, 0.009, 0.002), std(0xd0392b, 0.5), dial, 0, 0.005, 0.0062)
+  // Power rocker and the iron's socket.
+  mesh(rbox(0.012, 0.016, 0.006, 0.002), std(0xd0392b, 0.5), g, -0.03, H * 0.3, D / 2 + 0.004)
+  mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.008, 16).rotateX(Math.PI / 2), chrome, g, -0.008, H * 0.3, D / 2 + 0.005)
+  // Rubber feet.
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.004, 10), dark, g, sx * (W / 2 - 0.012), 0.002, sz * (D / 2 - 0.012))
+
+  // Holder: weighted base, a sponge tray, and a coiled spring tilted toward the user.
+  const holder = new THREE.Group()
+  holder.position.set(W / 2 + 0.055, 0, 0)
+  g.add(holder)
+  mesh(rbox(0.075, 0.014, 0.12, 0.005), dark, holder, 0, 0.007, 0)
+  mesh(rbox(0.06, 0.012, 0.05, 0.004), std(0x3a3f47, 0.4, 0.4), holder, 0, 0.018, -0.03)
+  mesh(rbox(0.05, 0.008, 0.04, 0.004), std(0xf2c94c, 0.95), holder, 0, 0.026, -0.03)
+  const tilt = 0.75
+  const axis = new THREE.Vector3(0, Math.cos(tilt), Math.sin(tilt))
+  const foot = new THREE.Vector3(0, 0.03, 0.005)
+  // A post holds the spring up off the base.
+  mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.03, 8), chrome, holder, 0, 0.022, 0.005)
+  const helix: THREE.Vector3[] = []
+  const turns = 7
+  const len = 0.075
+  const side = new THREE.Vector3(1, 0, 0)
+  const up = new THREE.Vector3().crossVectors(axis, side).negate()
+  for (let i = 0; i <= turns * 16; i++) {
+    const t = i / (turns * 16)
+    const a = t * turns * Math.PI * 2
+    const r = 0.012 + t * 0.006
+    helix.push(
+      foot.clone().addScaledVector(axis, t * len).addScaledVector(side, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r),
+    )
+  }
+  mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(helix), turns * 24, 0.0014, 6), chrome, holder, 0, 0, 0)
+
+  // The iron sits in the spring, handle out of the top.
+  const iron = new THREE.Group()
+  iron.position.copy(foot).addScaledVector(axis, 0.01)
+  iron.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis)
+  holder.add(iron)
+  mesh(new THREE.CylinderGeometry(0.0022, 0.0035, 0.05, 10), steel, iron, 0, 0.025, 0)
+  mesh(new THREE.ConeGeometry(0.0022, 0.012, 10).rotateX(Math.PI), steel, iron, 0, -0.006, 0)
+  mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.012, 12), dark, iron, 0, 0.056, 0)
+  mesh(new THREE.CylinderGeometry(0.009, 0.0075, 0.085, 16), std(0x2a2e36, 0.6), iron, 0, 0.104, 0)
+  for (let k = 0; k < 4; k++) mesh(new THREE.TorusGeometry(0.0088, 0.0012, 6, 16).rotateX(Math.PI / 2), blackPlastic, iron, 0, 0.075 + k * 0.008, 0)
+  mesh(new THREE.CylinderGeometry(0.004, 0.0075, 0.018, 12), blackPlastic, iron, 0, 0.155, 0)
+
+  // Cable from the socket round to the end of the handle.
+  const handleEnd = iron.position.clone().addScaledVector(axis, 0.164).add(holder.position)
+  tube(
+    [
+      v(-0.008, H * 0.3, D / 2 + 0.008),
+      v(-0.01, 0.006, D / 2 + 0.05),
+      v(0.05, 0.004, D / 2 + 0.09),
+      v(handleEnd.x + 0.01, 0.03, handleEnd.z + 0.03),
+      handleEnd,
+    ],
+    0.0022,
+    blackPlastic,
+    g,
+    48,
+    6,
+  )
+  shadows(g)
+  return g
+}
+
+/** A reel of solder wire standing on its flange, a loose end trailing off. Origin on the desk. */
+export function buildSolderReel(): THREE.Group {
+  const g = new THREE.Group()
+  const flange = std(0x2a3a8f, 0.5)
+  const R = 0.03
+  mesh(new THREE.CylinderGeometry(R, R, 0.004, 24), flange, g, 0, 0.002, 0)
+  mesh(new THREE.CylinderGeometry(R, R, 0.004, 24), flange, g, 0, 0.038, 0)
+  // Wound wire: a ridged lathe so it reads as coils, not a plain can.
+  const pts: THREE.Vector2[] = []
+  for (let i = 0; i <= 32; i++) {
+    const y = 0.004 + (i / 32) * 0.032
+    pts.push(new THREE.Vector2(0.023 + Math.abs(Math.sin(i * Math.PI * 0.5)) * 0.0012, y))
+  }
+  mesh(new THREE.LatheGeometry(pts, 28), std(0xc5ccd3, 0.3, 1), g, 0, 0, 0)
+  mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.042, 12), std(0x111318, 0.5), g, 0, 0.021, 0)
+  // Label on the top flange.
+  mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.0012, 20), std(0xf2e9d0, 0.6), g, 0, 0.0406, 0)
+  tube([v(R * 0.75, 0.024, R * 0.6), v(0.04, 0.01, 0.04), v(0.07, 0.0012, 0.05), v(0.1, 0.0012, 0.035)], 0.0009, std(0xc5ccd3, 0.3, 1), g, 24, 5)
+  shadows(g)
   return g
 }

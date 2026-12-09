@@ -220,7 +220,7 @@ export function paintCatalogue(tab: CatalogueTab, progress: GameProgress, unlock
     const L = 40
     const R = w - 40
     if (tab === 'parts') {
-      wrap(ctx, `Packs arrive in a few seconds and go straight into the bins. The supplier runs a tab down to −${formatMoney(CREDIT_LIMIT)}.`, L, y, R - L, 24, `19px ${SANS}`, INK_SOFT)
+      wrap(ctx, `Packs land in your bins in a few seconds. We'll run you a tab to −${formatMoney(CREDIT_LIMIT)}.`, L, y, R - L, 24, `19px ${SANS}`, INK_SOFT)
       y += 62
       for (const id of unlocked) {
         const def = COMPONENT_CATALOG[id]
@@ -247,10 +247,10 @@ export function paintCatalogue(tab: CatalogueTab, progress: GameProgress, unlock
     const cat: UpgradeCategory = tab === 'licences' ? 'parts' : tab === 'workshop' ? 'workshop' : 'production'
     const intro =
       tab === 'licences'
-        ? 'A licence brings a new bin to the bench, with the first pack free.'
+        ? 'A new bin for your bench. First pack’s on us.'
         : tab === 'workshop'
-          ? 'Fittings for the shop itself.'
-          : 'Machines for the assembly line by the window. It builds copies of boards you have shipped.'
+          ? 'For the shop.'
+          : 'For the line by the window.'
     y = wrap(ctx, intro, L, y, R - L, 24, `19px ${SANS}`, INK_SOFT) + 10
     for (const u of UPGRADES.filter((x) => x.category === cat)) {
       const lvl = level(progress, u.id)
@@ -313,7 +313,7 @@ export function paintRegistration(name: string, draft: string, editing: boolean,
     if (editing && !draft) text(ctx, 'type a name…', w / 2, fieldY, `italic 24px ${SERIF}`, 'rgba(36,52,71,0.35)', 'center')
     p.spot('field', 60, fieldY - 60, w - 120, 80)
 
-    wrap(ctx, 'and is entitled to print it on every circuit board and parcel it sends out into the world.', 60, 400, w - 120, 28, `21px ${SERIF}`, INK_SOFT)
+    wrap(ctx, 'and may print it on every board it ships.', 60, 400, w - 120, 28, `21px ${SERIF}`, INK_SOFT)
 
     if (editing) {
       stampButton(ctx, p, 'sign', 'Sign & register', w / 2 - 150, h - 150, 300, 56, { color: '#8a2b1d', disabled: draft.trim().length < 2 })
@@ -344,29 +344,29 @@ export type ManualPage = 'bench' | 'circuits' | 'business'
 
 const MANUAL: Record<ManualPage, string[]> = {
   bench: [
-    'Grab a part from its bin and drop it on the board. Click a bin to carry one, click a pad to set it down.',
-    'R or the mouse wheel turns the part in hand. Right-click or click a bin to put it back.',
-    'Drag from pad to pad to lay copper; drag back to take it up.',
-    'Pick up the craft knife to cut copper or pull parts off. Click it again to set it down.',
-    'Click a stack of blanks to swap to that size of board.',
-    'Each part shows its numbers: current, volts, brightness. Hover for the full story.',
-    'When the checklist is all ticks, pick up the board (Space, or click its edge) and carry it to the packing table by the window.',
+    'Drag parts out of the bins onto the board.',
+    'R turns it. Right-click puts it back.',
+    'Drag pad to pad for copper. Drag back over it to pull it up.',
+    'Knife (X) cuts copper and pops parts off.',
+    'Click the blanks to change board size.',
+    'Hover a part to see its numbers.',
+    'All ticked? Space picks up the board. Packing table is by the window.',
   ],
   circuits: [
-    'Current leaves the battery + (red ring), runs through your parts and must get back to −.',
-    'LED current ≈ (battery V − LED V) ÷ ohms. Red ~1.8V, green ~2.1V, blue/white ~3V. Over 30 mA burns it.',
-    'Bands read the value: brown-black-brown 100Ω, red-red-brown 220Ω, brown-black-red 1kΩ.',
-    'Coin cells have ~10Ω inside: they sag under load.',
-    'Caps block DC. A filter cap sits right across the supply, electrolytics the right way round.',
-    'A running MCU (V to +, G to −, 2.4–5.5V) blinks pins 0 and 1.',
-    'Jumpers hop over the pad between their ends so copper can cross.',
+    'Out of + (red ring), through the parts, back to −.',
+    'LED mA ≈ (batt V − LED V) ÷ Ω\nred 1.8V · green 2.1V · blue/white 3V\nover 30 mA = pop',
+    '100Ω brown-black-brown\n220Ω red-red-brown\n1kΩ brown-black-red',
+    'Coin cells sag under load.',
+    'Caps block DC. Filter cap goes right across the supply. Electrolytics have a + side!',
+    'MCU: V to +, G to −, 2.4–5.5V. Blinks pins 0 and 1.',
+    'Jumpers hop over a pad so copper can cross.',
   ],
   business: [
-    'Parts come out of your bins: order more from the Sparks & Sons catalogue.',
-    'Blanks and copper are paid when the board ships. Smaller blanks cost less.',
-    'Beat par (parts + copper + blank at list) for ★★★ and extra reputation.',
-    'Every shipped design becomes a blueprint. The assembly line copies the cheapest — a small blank and few parts earn the most.',
-    'Reputation unlocks new licences and machines in the catalogue.',
+    'Low on parts? Sparks & Sons (C).',
+    'Blank + copper get paid for when the board ships. Small blanks are cheaper.',
+    'Under par = ★★★ and extra rep.',
+    'Shipped boards turn into blueprints for the line. Cheap boards make the most.',
+    'Rep unlocks new parts and machines.',
   ],
 }
 
@@ -385,9 +385,10 @@ export function paintManual(page: ManualPage): Painter {
       else p.spot(`page:${id}`, x, 74, tw, 40)
     })
     let y = 150
-    for (const line of MANUAL[page]) {
+    for (const note of MANUAL[page]) {
       text(ctx, '•', 34, y, `20px ${HAND}`, '#1d3a8a')
-      y = wrap(ctx, line, 56, y, w - 86, 25, `19px ${HAND}`, '#1d2a4a') + 10
+      for (const line of note.split('\n')) y = wrap(ctx, line, 56, y, w - 86, 25, `19px ${HAND}`, '#1d2a4a')
+      y += 10
       if (y > h - 20) break
     }
   }
@@ -406,7 +407,7 @@ export function paintClipboard(progress: GameProgress, prod: ProductionState, bl
     text(ctx, 'ASSEMBLY LINE', 36, 56, `bold 30px ${TYPE}`)
     const owned = level(progress, 'production_line') > 0
     if (!owned) {
-      wrap(ctx, 'No line yet. Buy the Assembly Line from the Sparks & Sons catalogue (Assembly tab) and it will build copies of boards you have shipped.', 36, 110, w - 72, 28, `21px ${SANS}`, INK_SOFT)
+      wrap(ctx, 'No line yet. It’s in the catalogue, under Assembly.', 36, 110, w - 72, 28, `21px ${SANS}`, INK_SOFT)
       return
     }
     text(ctx, prod.status, 36, 96, `bold 22px ${SANS}`, prod.status === 'Running' ? GREEN_INK : RED_INK)
@@ -417,7 +418,7 @@ export function paintClipboard(progress: GameProgress, prod: ProductionState, bl
     y += 16
     const list = Object.values(blueprints)
     if (!list.length) {
-      wrap(ctx, 'Ship a board by hand first — every shipped design lands here.', 36, y + 30, w - 72, 26, `20px ${SANS}`, INK_SOFT)
+      wrap(ctx, 'Ship a board and it shows up here.', 36, y + 30, w - 72, 26, `20px ${SANS}`, INK_SOFT)
       return
     }
     for (const bp of list) {

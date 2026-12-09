@@ -265,7 +265,7 @@ function applySettings(what = 'all'): void {
 
 function updateAutoNote(): void {
   const names = ['Low', 'Medium', 'High', 'Ultra']
-  menu.setAutoLevelNote(`Auto: running at ${names[scene.qualityLevel]} right now`)
+  menu.setAutoLevelNote(`Currently ${names[scene.qualityLevel]}`)
 }
 
 // Browsers only start audio from a click or key press.
@@ -532,7 +532,7 @@ function undo(): void {
   for (const [id, n] of then) {
     const need = n - (now.get(id) ?? 0)
     if (need > stockOf(progress, id)) {
-      hud.toast(`Not enough ${COMPONENT_CATALOG[id].name} in the bin to undo that`, 'warn')
+      hud.toast(`Not enough ${COMPONENT_CATALOG[id].name} to undo that`, 'warn')
       return
     }
   }
@@ -614,7 +614,7 @@ function setKnife(on: boolean): void {
 
 function grabFromBin(id: ComponentId): boolean {
   if (stockOf(progress, id) <= 0) {
-    hud.toast(`The ${COMPONENT_CATALOG[id].name} bin is empty — order more from the catalogue (C)`, 'warn')
+    hud.toast(`Out of ${COMPONENT_CATALOG[id].name}. Order more (C)`, 'warn')
     return false
   }
   returnHand()
@@ -649,7 +649,7 @@ function rotateHand(step = 1): void {
 function placeHand(cell: GridPos): boolean {
   if (!hand) return false
   if (!canPlace(board, hand.type, cell, hand.rotation)) {
-    hud.toast('It doesn’t fit there — turn it with R or the wheel', 'warn')
+    hud.toast('Doesn’t fit. R to turn it', 'warn')
     return false
   }
   const spec = activeOrder()?.spec
@@ -691,7 +691,7 @@ function swapBlank(w: number, h: number): void {
   if (!order) return
   if (board.width === w && board.height === h) return
   if (sizeLocked(order.spec)) {
-    hud.toast(`This job comes on the customer’s own ${order.spec.board.w}×${order.spec.board.h} panel`, 'warn')
+    hud.toast(`This one’s on the customer’s ${order.spec.board.w}×${order.spec.board.h} panel`, 'warn')
     return
   }
   const fits = (p: GridPos) => p.x >= 0 && p.y >= 0 && p.x < w && p.y < h
@@ -699,7 +699,7 @@ function swapBlank(w: number, h: number): void {
     board.components.every((c) => footprintCells(c.type, c.origin, c.rotation).every(fits)) &&
     board.traces.every((t) => fits(t.a) && fits(t.b))
   if (!ok) {
-    hud.toast(`Your work won’t fit on a ${w}×${h} — clear some of it first`, 'warn')
+    hud.toast(`Won’t fit on a ${w}×${h}`, 'warn')
     return
   }
   pushUndo()
@@ -726,7 +726,7 @@ function pickUpBoard(): void {
   sfx('boardUp')
   setScreenMode('walk')
   scene.carryBoard(true)
-  hud.toast('Carry it to the packing table by the right-hand window', 'good')
+  hud.toast('Off to the packing table', 'good')
   refresh()
 }
 
@@ -756,8 +756,8 @@ function ship(order: ActiveOrder, built: BoardState): void {
 
   const result = recordBlueprint(blueprints, makeBlueprint(t, built, list, stars))
   if (level(progress, 'production_line') > 0 && !prod.selected) prod.selected = t.key
-  const bpNote = result === 'new' ? ' · blueprint filed' : result === 'improved' ? ' · blueprint improved' : ''
-  hud.toast(`${t.title} is on its way to ${t.customer}: ${formatMoney(t.price)} in, ${formatMoney(profit)} profit · ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}${bpNote}`, 'good')
+  const bpNote = result === 'new' ? ' · new blueprint' : result === 'improved' ? ' · blueprint improved' : ''
+  hud.toast(`Shipped ${t.title}! ${formatMoney(profit)} profit · ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}${bpNote}`, 'good')
 
   orders = orders.filter((o) => o.instanceId !== order.instanceId)
   activeOrderId = null
@@ -803,7 +803,7 @@ function buy(id: string): void {
   if (def?.partIds?.length) hud.toast(`New bin on the bench: ${def.partIds.map((p) => COMPONENT_CATALOG[p].name).join(', ')}`, 'good')
   if (id === 'production_line') {
     prod.selected = prod.selected ?? Object.keys(blueprints)[0] ?? null
-    hud.toast('The assembly line is by the window — its clipboard is on the stand', 'good')
+    hud.toast('The line’s set up by the window', 'good')
   }
   ensureOrders()
   refresh()
@@ -849,7 +849,7 @@ function pressPaper(p: Paper, spot: string): void {
     if (kind === 'toggle') prod.running = !prod.running
     if (kind === 'produce') {
       prod.selected = arg
-      hud.toast(`The line is now building ${blueprints[arg]?.title ?? arg}`, 'good')
+      hud.toast(`Line’s building ${blueprints[arg]?.title ?? arg}`, 'good')
     }
     persist()
   } else {
@@ -912,18 +912,18 @@ function updateStatus(): void {
   if (screenMode === 'walk') {
     hud.setHints(
       carrying
-        ? 'Carrying the board · the packing table is by the right-hand window · <kbd>E</kbd>sit back down'
-        : 'Click to look around · <kbd>W A S D</kbd>walk · click the desk or <kbd>E</kbd>to sit · <kbd>Esc</kbd>frees the mouse, again for the menu',
+        ? 'Packing table’s by the window · <kbd>E</kbd>sit down'
+        : '<kbd>W A S D</kbd>walk · <kbd>E</kbd>sit · <kbd>Esc</kbd>menu',
     )
     const order = activeOrder()
     hud.setStatus(
       scene.inspecting === scene.clipboard
-        ? 'Click outside the clipboard or press Esc to put it back'
+        ? 'Esc to put it back'
         : carrying
-          ? `Carrying ${order?.spec.title ?? 'the board'} — click the open box on the packing table`
+          ? `Put ${order?.spec.title ?? 'the board'} in the box`
           : scene.rig.isLocked()
-            ? 'WASD to walk · click the desk to sit · Esc frees the mouse'
-            : 'Click to look around · click the desk or press E to sit down',
+            ? 'WASD to walk · E to sit'
+            : 'Click to look around · E to sit',
     )
     return
   }
@@ -931,14 +931,14 @@ function updateStatus(): void {
   if (scene.inspecting) {
     hud.setStatus(
       scene.inspecting === registration && regEditing
-        ? 'Type the name of your business, then press Enter'
-        : 'Click the buttons on the paper · click outside to put it down',
+        ? 'Type a name, then Enter'
+        : 'Click outside to put it down',
     )
     return
   }
   if (hand) {
     const def = COMPONENT_CATALOG[hand.type]
-    hud.setStatus(`Holding ${def.name} — click a pad to place it · R or wheel turns it · right-click puts it back`)
+    hud.setStatus(`${def.name} · R turns · right-click puts back`)
     return
   }
   const it = hoverIt
@@ -954,12 +954,12 @@ function updateStatus(): void {
       return
     }
     if (isKeepOut(board, hoverCell)) {
-      hud.setStatus('Mounting hole — no parts or copper here')
+      hud.setStatus('Mounting hole')
       return
     }
   }
   if (it?.kind === 'board' && !it.cell) {
-    hud.setStatus(validation?.ok ? 'Finished! Click the board’s edge (or Space) to pick it up' : 'The board edge — pick it up here once the checklist is done')
+    hud.setStatus(validation?.ok ? 'Done! Space to pick it up' : 'Board edge')
     return
   }
   if (it?.kind === 'bin') {
@@ -973,18 +973,18 @@ function updateStatus(): void {
     return
   }
   if (it?.kind === 'knife') {
-    hud.setStatus(knife ? 'Put the knife down' : 'Craft knife — pick it up to cut copper and pull parts')
+    hud.setStatus(knife ? 'Put the knife down' : 'Craft knife')
     return
   }
   if (it?.kind === 'paper') {
-    const what = it.paper === catalogue ? 'Sparks & Sons catalogue — order parts and licences' : it.paper === registration ? 'Business registration' : it.paper === manual ? 'Bench notes — how things work' : 'Work order'
+    const what = it.paper === catalogue ? 'Sparks & Sons catalogue' : it.paper === registration ? 'Business registration' : it.paper === manual ? 'Bench notes' : 'Work order'
     hud.setStatus(`${what} · click to read · drag to move`)
     return
   }
   hud.setStatus(
     knife
-      ? 'Craft knife: drag over copper to cut it, click a part to pull it off · X puts it down'
-      : 'Drag parts from the bins onto the board · drag between pads to lay copper',
+      ? 'Drag over copper to cut · click a part to pull it · X puts it down'
+      : 'Drag parts onto the board · drag pad to pad for copper',
   )
 }
 
@@ -1043,7 +1043,7 @@ canvas.addEventListener('pointerdown', (ev) => {
     const h = scene.interactAt(x, y, 2.4)
     if (h?.it.kind === 'pack') {
       if (carrying) packBoard()
-      else hud.toast('Finished boards get boxed here. Pick one up off the mat when its checklist is done.')
+      else hud.toast('Bring a finished board here to box it.')
       return
     }
     if (h?.it.kind === 'paper' && h.it.paper === scene.clipboard) {
@@ -1257,7 +1257,7 @@ function finishStroke(): void {
   } else if (s.kind === 'wire' && s.pick && s.path.length === 1) {
     pickUpPart(s.path[0])
   } else if (s.kind === 'wire' && s.path.length === 1) {
-    hud.setStatus('Hold the mouse button and drag from pad to pad to lay copper')
+    hud.setStatus('Drag pad to pad for copper')
   }
 }
 
@@ -1304,14 +1304,16 @@ function extendStroke(cell: GridPos): void {
 // ── Keyboard ───────────────────────────────────────────────────
 
 window.addEventListener('keydown', (e) => {
-  if (isTyping(e)) return
+  // The menu comes first: a slider or toggle in it may hold the focus, and
+  // its keys would otherwise count as typing.
   if (menu.isOpen) {
-    if (e.code === 'Escape' || e.code === 'KeyP') {
+    if (e.code === 'Escape' || (e.code === 'KeyP' && !isTyping(e))) {
       e.preventDefault()
       if (menu.currentMode === 'pause') resume()
     }
     return
   }
+  if (isTyping(e)) return
   if (e.code === 'KeyP') {
     openMenu('pause')
     return
@@ -1418,7 +1420,7 @@ function boot(): void {
       progress.cash = roundMoney(progress.cash + off.cash)
       progress.boardsProduced += off.boards
       prod.earned = roundMoney(prod.earned + off.cash)
-      pendingToasts.push([`While you were away the line built ${off.boards} boards: +${formatMoney(off.cash)}`, 'good'])
+      pendingToasts.push([`The line built ${off.boards} boards while you were out: +${formatMoney(off.cash)}`, 'good'])
     }
   }
   ensureOrders()
@@ -1477,7 +1479,7 @@ function frame(now: number): void {
     const arrived = receiveDeliveries(progress)
     if (arrived.length) {
       sfx('delivery')
-      for (const d of arrived) hud.toast(`Delivery from Sparks & Sons: ${d.qty} × ${COMPONENT_CATALOG[d.part].name}`, 'good')
+      for (const d of arrived) hud.toast(`Delivery: ${d.qty} × ${COMPONENT_CATALOG[d.part].name}`, 'good')
       refresh()
     }
   }
@@ -1625,7 +1627,10 @@ window.__bb = {
     const p = scene.bins.binWorld(id)
     return p ? scene.worldToScreen(p) : null
   },
-  view: (x: number, z: number, yaw: number, pitch: number) => scene.rig.setWalkPose(x, z, yaw, pitch),
+  view: (x: number, z: number, yaw: number, pitch: number, y?: number, fov?: number) => {
+    scene.rig.setWalkPose(x, z, yaw, pitch, y)
+    if (fov) scene.rig.walkFov = fov
+  },
   quality: (q: 0 | 1 | 2) => scene.setQuality(q),
   _s: scene,
   stats: () => {

@@ -1,4 +1,4 @@
-import { GAME_VERSION, ITCH_URL, PATREON_URL } from '../config.ts'
+import { GAME_VERSION, ITCH_URL, PATREON_ICON, PATREON_URL } from '../config.ts'
 import type { AaChoice, QualityChoice, Settings, WeatherChoice } from '../settings.ts'
 
 export type MenuMode = 'title' | 'pause'
@@ -81,7 +81,7 @@ export class PauseMenu {
     const resume = this.q('#pm-resume')
     if (mode === 'title') {
       title.textContent = 'Blinky Bench'
-      sub.textContent = info.hasSave && info.name ? `${info.name} is waiting for you` : 'Build little circuits to order in a cosy repair shop'
+      sub.textContent = info.hasSave && info.name ? `${info.name} is waiting for you` : 'Little circuits, made to order'
       resume.textContent = info.hasSave ? 'Back to work' : 'Open the shop'
     } else {
       title.textContent = 'Paused'
@@ -95,6 +95,9 @@ export class PauseMenu {
   }
 
   close(): void {
+    // Give the keyboard back to the game (a slider may still hold focus).
+    const f = document.activeElement as HTMLElement | null
+    if (f && this.root.contains(f)) f.blur()
     this.root.hidden = true
     this.resetArmed = false
   }
@@ -121,9 +124,10 @@ export class PauseMenu {
         <input type="checkbox" id="${id}" />
         <i aria-hidden="true"></i>
       </label>`
+    const mark = PATREON_ICON ? `<img src="${PATREON_ICON}" alt="" />` : ''
     const patreon = PATREON_URL
-      ? `<a class="pm-patreon" href="${PATREON_URL}" target="_blank" rel="noopener">Support on Patreon</a>`
-      : `<span class="pm-patreon soon" title="Set PATREON_URL in src/config.ts">Patreon page coming soon</span>`
+      ? `<a class="pm-patreon" href="${PATREON_URL}" target="_blank" rel="noopener">${mark}Patreon</a>`
+      : `<span class="pm-patreon soon" title="Set PATREON_URL in src/config.ts">${mark}Patreon<em>soon</em></span>`
     const itch = ITCH_URL ? `<a class="pm-follow" href="${ITCH_URL}" target="_blank" rel="noopener">Follow on itch.io</a>` : ''
     return `
       <div class="pm-panel">
@@ -142,21 +146,21 @@ export class PauseMenu {
           <section data-pane="game">
             <button type="button" class="pm-primary" id="pm-resume">Back to work</button>
             <div class="pm-list">
-              <button type="button" id="pm-manual">Read the bench manual</button>
+              <button type="button" id="pm-manual">Bench notes</button>
               <button type="button" id="pm-save" class="pause-only">Save now</button>
               <button type="button" id="pm-reset" class="danger">Start over…</button>
             </div>
             <div class="pm-row pm-stack pm-weather">
-              <span>Outside the window <small>Rain comes with its own sound</small></span>
+              <span>Weather</span>
               ${seg('weather', WEATHER)}
             </div>
-            <p class="pm-note">The game saves itself every few seconds, in this browser.</p>
+            <p class="pm-note">Saves automatically in this browser.</p>
           </section>
           <section data-pane="sound" hidden>
             ${slider('pm-master', 'Master', 0, 1, 0.05)}
             ${slider('pm-music', 'Music', 0, 1, 0.05)}
             ${slider('pm-effects', 'Effects', 0, 1, 0.05)}
-            ${slider('pm-ambience', 'Shop, street &amp; rain', 0, 1, 0.05)}
+            ${slider('pm-ambience', 'Ambience', 0, 1, 0.05)}
             ${toggle('pm-bgmute', 'Mute when the tab is hidden')}
             <button type="button" class="pm-small" id="pm-test">Ring the till</button>
           </section>
@@ -165,9 +169,9 @@ export class PauseMenu {
               <span>Quality <small id="pm-auto-note"></small></span>
               ${seg('quality', QUALITY)}
             </div>
-            ${toggle('pm-shadows', 'Shadows', 'Sunlight through the windows, the lamp on the desk')}
+            ${toggle('pm-shadows', 'Shadows')}
             <div class="pm-row pm-stack">
-              <span>Anti-aliasing <small id="pm-aa-note">Smooths edges. Takes effect after a reload.</small></span>
+              <span>Anti-aliasing <small id="pm-aa-note">Needs a reload.</small></span>
               ${seg('aa', AA)}
             </div>
             <button type="button" class="pm-small" id="pm-reload" hidden>Reload now</button>
@@ -188,8 +192,8 @@ export class PauseMenu {
         </div>
         <aside class="pm-support">
           <div>
-            <strong>This is a demo.</strong>
-            <p>Blinky Bench is a small test to see whether people want the full game: more parts, bigger jobs and a shop that grows. If you'd like that, you can help make it happen.</p>
+            <strong>Thanks for playing the demo!</strong>
+            <p>I'd love to make this into a full game. If you want that too, come say hi on Patreon.</p>
           </div>
           <div class="pm-support-links">${patreon}${itch}</div>
         </aside>

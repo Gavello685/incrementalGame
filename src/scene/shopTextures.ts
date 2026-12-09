@@ -22,26 +22,44 @@ function rng(seed: number): () => number {
   }
 }
 
+/**
+ * Plaster: soft mottling and fine grit. Everything that crosses an edge is
+ * drawn again on the far side, so the tile wraps without a seam.
+ */
 export function plasterTexture(): THREE.CanvasTexture {
   const r = rng(7)
-  const t = paint(512, 512, (ctx) => {
+  const S = 1024
+  const t = paint(S, S, (ctx) => {
     ctx.fillStyle = '#ece5d8'
-    ctx.fillRect(0, 0, 512, 512)
-    for (let i = 0; i < 260; i++) {
-      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 30 + r() * 50)
-      const a = 0.025 + r() * 0.03
+    ctx.fillRect(0, 0, S, S)
+    const wrapped = (x: number, y: number, reach: number, draw: () => void) => {
+      for (const dx of [-S, 0, S]) {
+        for (const dy of [-S, 0, S]) {
+          const px = x + dx
+          const py = y + dy
+          if (px + reach < 0 || px - reach > S || py + reach < 0 || py - reach > S) continue
+          ctx.save()
+          ctx.translate(px, py)
+          draw()
+          ctx.restore()
+        }
+      }
+    }
+    for (let i = 0; i < 700; i++) {
+      const rad = 40 + r() * 130
+      const a = 0.018 + r() * 0.026
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rad)
       g.addColorStop(0, r() > 0.5 ? `rgba(255,252,245,${a})` : `rgba(190,175,150,${a})`)
       g.addColorStop(1, 'rgba(0,0,0,0)')
-      ctx.save()
-      ctx.translate(r() * 512, r() * 512)
-      ctx.fillStyle = g
-      ctx.fillRect(-80, -80, 160, 160)
-      ctx.restore()
+      wrapped(r() * S, r() * S, rad, () => {
+        ctx.fillStyle = g
+        ctx.fillRect(-rad, -rad, rad * 2, rad * 2)
+      })
     }
-    for (let i = 0; i < 5000; i++) {
+    for (let i = 0; i < 20000; i++) {
       const v = 200 + Math.floor(r() * 40)
       ctx.fillStyle = `rgba(${v},${v - 8},${v - 20},0.18)`
-      ctx.fillRect(r() * 512, r() * 512, 1.5, 1.5)
+      ctx.fillRect(r() * S, r() * S, 1.5, 1.5)
     }
   })
   t.wrapS = t.wrapT = THREE.RepeatWrapping
@@ -297,8 +315,16 @@ export function whiteboardTexture(): THREE.CanvasTexture {
     ctx.font = '30px "Comic Sans MS", "Segoe Print", cursive'
     ctx.fillText('~10 mA :)', ox + 120, oy + 230)
     // Faint ghosting from old notes
-    ctx.fillStyle = 'rgba(120,130,150,0.06)'
-    ctx.fillRect(420, 420, 420, 90)
+    // Faint ghosts of old notes that never quite wiped off.
+    ctx.strokeStyle = 'rgba(110,120,140,0.07)'
+    ctx.lineWidth = 5
+    const g = rng(21)
+    for (const [gx, gy, len] of [[120, 470, 260], [140, 520, 200], [600, 460, 300], [640, 540, 180]]) {
+      ctx.beginPath()
+      ctx.moveTo(gx, gy)
+      for (let x = 0; x <= len; x += 14) ctx.lineTo(gx + x, gy + Math.sin(x * 0.21 + g() * 6) * 9 + (g() - 0.5) * 4)
+      ctx.stroke()
+    }
   })
 }
 
@@ -792,5 +818,20 @@ export function lcdTexture(): THREE.CanvasTexture {
     ctx.fillText('3.02', 220, 66)
     ctx.font = 'bold 22px sans-serif'
     ctx.fillText('V DC', 236, 112)
+  })
+}
+
+/** The soldering station's readout: tip temperature in orange on black. */
+export function solderLcdTexture(): THREE.CanvasTexture {
+  return paint(256, 128, (ctx) => {
+    ctx.fillStyle = '#120d0b'
+    ctx.fillRect(0, 0, 256, 128)
+    ctx.fillStyle = '#ff7a2e'
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+    ctx.font = 'bold 80px "Courier New", monospace'
+    ctx.fillText('350', 196, 68)
+    ctx.font = 'bold 34px sans-serif'
+    ctx.fillText('°C', 248, 52)
   })
 }

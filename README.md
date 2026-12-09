@@ -22,8 +22,11 @@ npm run itch    # build, then zip dist/ into release/blinky-bench-web.zip
 
 ## Releasing on itch.io
 
-1. Fill in `src/config.ts`: `PATREON_URL` (the menu shows "Patreon page coming soon"
-   until it's set), optionally `ITCH_URL`, and bump `GAME_VERSION`.
+1. Fill in `src/config.ts`: `PATREON_URL` (the menu's Patreon button shows "soon"
+   until it's set), optionally `ITCH_URL`, and bump `GAME_VERSION`. To put Patreon's
+   logo on the button, download the official mark from patreon.com/brand, drop it in
+   `public/` and set `PATREON_ICON` to its path (e.g. `'./patreon-symbol-white.svg'`).
+   Patreon allows creators to use it to promote their page, unaltered.
 2. `npm run itch` builds with relative paths and writes `release/blinky-bench-web.zip`.
 3. On itch.io create a project with **Kind of project: HTML**, upload the zip and tick
    **This file will be played in the browser**. A viewport of 1280×720 or larger

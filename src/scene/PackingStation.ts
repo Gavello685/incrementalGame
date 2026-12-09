@@ -121,8 +121,9 @@ export class PackingStation {
       const open = axis === 'x' ? sign * OPEN : -sign * OPEN
       this.flaps.push({ pivot, axis, open })
     }
-    flap(D * 0.42, W - 0.004, 'z', -1, -W / 2, 0)
-    flap(D * 0.42, W - 0.004, 'z', 1, W / 2, 0)
+    // End flaps span the box's depth; the long flaps meet in the middle.
+    flap(D * 0.42, D - 0.006, 'z', -1, -W / 2, 0)
+    flap(D * 0.42, D - 0.006, 'z', 1, W / 2, 0)
     flap(D / 2, W - 0.004, 'x', 1, 0, D / 2)
     flap(D / 2, W - 0.004, 'x', -1, 0, -D / 2)
     this.setFlaps(0)
@@ -149,22 +150,27 @@ export class PackingStation {
     this.printer.add(led)
   }
 
+  /** A roll of brown packing tape standing on its edge, its loose end stuck to the table. */
   private buildTapeGun(): void {
     const g = new THREE.Group()
-    const roll = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.016, 10, 24), tapeMat())
-    roll.rotation.y = Math.PI / 2
-    roll.position.y = 0.055
-    g.add(roll)
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.1, 0.03), new THREE.MeshStandardMaterial({ color: 0xd64033, roughness: 0.45 }))
-    frame.position.set(0, 0.05, 0.03)
-    frame.rotation.x = 0.5
-    g.add(frame)
-    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.09, 0.024), new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.5 }))
-    handle.position.set(0, 0.045, -0.05)
-    handle.rotation.x = -0.35
-    g.add(handle)
-    g.position.set(-0.4, 0, 0.1)
-    g.rotation.y = 0.6
+    const R = 0.05
+    const r = 0.034
+    const Wd = 0.048
+    const tape = new THREE.MeshStandardMaterial({ color: 0xb98a4e, roughness: 0.28, metalness: 0.05, side: THREE.DoubleSide })
+    const ring = (r0: number, r1: number, y0: number, y1: number) =>
+      new THREE.LatheGeometry([[r0, y0], [r1, y0], [r1, y1], [r0, y1], [r0, y0]].map(([x, y]) => new THREE.Vector2(x, y)), 40)
+        .translate(0, -(y0 + y1) / 2, 0)
+        .rotateZ(Math.PI / 2)
+        .translate(0, R, 0)
+    g.add(new THREE.Mesh(ring(r, R, 0, Wd), tape))
+    // Cardboard core, a touch proud of the tape on both faces.
+    g.add(new THREE.Mesh(ring(r - 0.005, r, -0.001, Wd + 0.001), new THREE.MeshStandardMaterial({ color: 0xa27b4f, roughness: 0.9 })))
+    // The loose end comes off the bottom of the roll and lies on the table.
+    const tail = new THREE.Mesh(new THREE.PlaneGeometry(Wd, 0.06).rotateX(-Math.PI / 2), tape)
+    tail.position.set(0, 0.0008, 0.03)
+    g.add(tail)
+    g.position.set(-0.42, 0, 0.1)
+    g.rotation.y = 0.5
     this.root.add(g)
   }
 

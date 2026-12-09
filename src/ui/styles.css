@@ -739,25 +739,45 @@ kbd {
 }
 
 .pm-patreon {
-  background: var(--enamel);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 999px;
+  padding: 9px 18px;
+  background: #000;
   color: #fff;
-  box-shadow: 0 2px 0 var(--enamel-lo);
+  letter-spacing: 0.01em;
+}
+
+.pm-patreon img {
+  height: 15px;
+  width: auto;
 }
 
 a.pm-patreon:hover {
-  background: var(--enamel-hi);
+  background: #2a2a2a;
 }
 
 .pm-patreon.soon {
-  background: transparent;
-  color: var(--ink-muted);
-  box-shadow: inset 0 0 0 1px var(--paper-line);
-  font-weight: 600;
-  font-style: italic;
+  background: #1a1a1a;
+  color: rgba(255, 255, 255, 0.82);
   cursor: default;
 }
 
+.pm-patreon em {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #fff;
+  color: #000;
+  font: 700 0.62rem var(--font-body);
+  font-style: normal;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 .pm-follow {
+  border-radius: 999px;
   color: var(--ink);
   box-shadow: inset 0 0 0 1px var(--paper-line);
 }

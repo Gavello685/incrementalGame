@@ -12,7 +12,7 @@ import { PartBins, buildBlankStack, buildKnife } from './PartBins.ts'
 import { PackingStation } from './PackingStation.ts'
 import { Paper } from './Paper.ts'
 import { makeWoodTexture } from './textures.ts'
-import { buildLampShade } from './Props.ts'
+import { buildLampShade, buildSolderReel, buildSolderStation } from './Props.ts'
 import { STREET_FOG } from './Street.ts'
 import { Weather, type WeatherKind, type WeatherLights } from './Weather.ts'
 import { buildShop, ROOM, WINDOWS, WIN_Y0, WIN_Y1, type Shop } from './Shop.ts'
@@ -304,7 +304,7 @@ export class WorkbenchScene {
 
   private buildProps(): void {
     this.buildLamp()
-    this.buildSolderStation(0.37, -0.27)
+    this.buildSolderStation(0.27, -0.29)
     this.addMug(0.56, 0.2)
   }
 
@@ -353,51 +353,14 @@ export class WorkbenchScene {
   }
 
   private buildSolderStation(x: number, z: number): void {
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.12, 0.07, 0.1),
-      new THREE.MeshStandardMaterial({ color: 0x3b4250, roughness: 0.5 }),
-    )
-    body.position.set(x, DESK_TOP + 0.035, z)
-    body.castShadow = true
-    this.scene.add(body)
-    const face = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.05, 0.022),
-      new THREE.MeshBasicMaterial({ color: 0xff5a36, toneMapped: false }),
-    )
-    face.position.set(x - 0.02, DESK_TOP + 0.045, z + 0.0505)
-    this.scene.add(face)
-    const knob = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.012, 0.012, 0.012, 18),
-      new THREE.MeshStandardMaterial({ color: 0xe8e2d6, roughness: 0.4 }),
-    )
-    knob.rotation.x = Math.PI / 2
-    knob.position.set(x + 0.03, DESK_TOP + 0.035, z + 0.056)
-    this.scene.add(knob)
-    // Iron holder spiral + iron
-    const coil = new THREE.Mesh(
-      new THREE.TorusKnotGeometry(0.014, 0.002, 64, 6, 1, 8),
-      new THREE.MeshStandardMaterial({ color: 0xc9cfd6, metalness: 1, roughness: 0.3 }),
-    )
-    coil.position.set(x + 0.12, DESK_TOP + 0.04, z)
-    coil.rotation.z = 0.7
-    this.scene.add(coil)
-    const iron = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.008, 0.006, 0.17, 12),
-      new THREE.MeshStandardMaterial({ color: 0x2d3440, roughness: 0.5 }),
-    )
-    iron.position.set(x + 0.13, DESK_TOP + 0.06, z)
-    iron.rotation.z = 0.9
-    iron.castShadow = true
-    this.scene.add(iron)
-    // Solder spool
-    const spool = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.025, 0.025, 0.025, 24),
-      new THREE.MeshStandardMaterial({ color: 0xbfc6ce, metalness: 0.9, roughness: 0.3 }),
-    )
-    spool.rotation.z = Math.PI / 2
-    spool.position.set(x - 0.1, DESK_TOP + 0.025, z + 0.02)
-    spool.castShadow = true
-    this.scene.add(spool)
+    const station = buildSolderStation()
+    station.position.set(x, DESK_TOP, z)
+    station.rotation.y = -0.15
+    this.scene.add(station)
+    const reel = buildSolderReel()
+    reel.position.set(x - 0.11, DESK_TOP, z + 0.02)
+    reel.rotation.y = 2.4
+    this.scene.add(reel)
   }
 
   private addMug(x: number, z: number): void {

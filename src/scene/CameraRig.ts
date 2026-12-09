@@ -182,8 +182,8 @@ export class CameraRig {
   }
 
   /** Place the walking camera directly (used by tests / debug hooks). */
-  setWalkPose(x: number, z: number, yaw: number, pitch: number): void {
-    this.walkPos.set(x, this.walkPos.y, z)
+  setWalkPose(x: number, z: number, yaw: number, pitch: number, y = 1.5): void {
+    this.walkPos.set(x, y, z)
     this.walkYaw = yaw
     this.walkPitch = pitch
   }

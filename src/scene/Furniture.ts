@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { buildPartHeap, type PartKind } from './Props.ts'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 
@@ -354,25 +355,32 @@ export function buildArmchair(): THREE.Group {
     put(new THREE.TorusGeometry(0.075, 0.007, 6, 26).rotateY(Math.PI / 2), fabricDark, g, 0.401, 0.62, s * (W / 2 - 0.055)).scale.set(1, 1, 1.12)
     put(rbox(0.014, 0.2, 0.12, 0.006), fabricDark, g, 0.395, 0.48, s * (W / 2 - 0.06))
   }
-  // Tapered legs with brass cups
-  const legGeo = new THREE.CylinderGeometry(0.019, 0.012, 0.17, 12)
-  for (const [x, z] of [[-0.33, -0.36], [-0.33, 0.36], [0.33, -0.36], [0.33, 0.36]]) {
-    const l = put(legGeo, leg, g, x, 0.085, z)
-    l.rotation.z = -Math.sign(x) * 0.08
-    l.rotation.x = Math.sign(z) * 0.08
-    put(new THREE.CylinderGeometry(0.013, 0.012, 0.02, 10), mat(0xc9a24a, 0.3, 1), g, x + Math.sign(x) * 0.007, 0.01, z + Math.sign(z) * 0.007)
+  // Turned, gently splayed legs, each with a brass cup at its foot.
+  const legGeo = new THREE.LatheGeometry(
+    [[0.0, 0], [0.012, 0], [0.012, 0.018], [0.0135, 0.022], [0.016, 0.09], [0.02, 0.15], [0.022, 0.16], [0.022, 0.172], [0, 0.172]].map(([r, y]) => new THREE.Vector2(r, y)),
+    16,
+  )
+  const cupGeo = new THREE.CylinderGeometry(0.0135, 0.0135, 0.018, 16)
+  const brass = mat(0xc9a24a, 0.3, 1)
+  for (const [x, z] of [[-0.31, -0.34], [-0.31, 0.34], [0.31, -0.34], [0.31, 0.34]]) {
+    const foot = new THREE.Group()
+    foot.position.set(x, 0.172, z)
+    foot.rotation.set(-Math.sign(z) * 0.06, 0, Math.sign(x) * 0.06)
+    g.add(foot)
+    put(legGeo, leg, foot, 0, -0.172, 0)
+    put(cupGeo, brass, foot, 0, -0.172 + 0.009, 0)
   }
-  // Throw cushion, squashed into the corner
-  const cushion = rbox(0.11, 0.3, 0.3, 0.05, 3)
+  // Throw cushion, squashed into the corner against the back and the arm.
+  const cushion = rbox(0.11, 0.28, 0.28, 0.05, 3)
   const cp = cushion.attributes.position
   for (let i = 0; i < cp.count; i++) {
     const y = cp.getY(i)
     const z = cp.getZ(i)
-    cp.setX(i, cp.getX(i) * (1 - 0.5 * ((y / 0.15) ** 2 + (z / 0.15) ** 2) * 0.5))
+    cp.setX(i, cp.getX(i) * (1 - 0.5 * ((y / 0.14) ** 2 + (z / 0.14) ** 2) * 0.5))
   }
   cushion.computeVertexNormals()
-  const cu = put(cushion, mat(0x2a7d72, 0.95), g, -0.13, 0.64, 0.2)
-  cu.rotation.set(0.25, 0.3, 0.28)
+  const cu = put(cushion, mat(0x2a7d72, 0.95), g, -0.04, 0.665, 0.125)
+  cu.rotation.set(0.05, 0.25, 0.22)
   castAll(g)
   return g
 }
@@ -413,18 +421,27 @@ function openCarton(w: number, h: number, d: number): THREE.Group {
     const f2 = put(new THREE.BoxGeometry(w - 0.01, d * 0.42, T), card, g, 0, h + d * 0.18, s * (d / 2 + 0.025))
     f2.rotation.x = s * 0.6
   }
-  const pink = mat(0xe9a3b3, 0.4)
+  // A loose stack of anti-static bags lying flat, well inside the walls.
   const silver = mat(0x9aa3ad, 0.35, 0.6)
+  const zip = mat(0xd0566e, 0.5)
+  const tag = mat(0xf3efe6, 0.8)
   const r = rng(5)
-  for (let i = 0; i < 5; i++) {
-    const b = put(rbox(w * 0.55, 0.012, d * 0.35, 0.005), i % 2 ? pink : silver, g, (r() - 0.5) * w * 0.3, h * 0.6 + i * 0.012, (r() - 0.5) * d * 0.4)
-    b.rotation.set((r() - 0.5) * 0.5, r() * 3, (r() - 0.5) * 0.8)
+  const bw = w * 0.62
+  const bd = d * 0.5
+  for (let i = 0; i < 14; i++) {
+    const bag = new THREE.Group()
+    put(rbox(bw, 0.007, bd, 0.003), silver, bag, 0, 0.0035, 0)
+    put(new THREE.BoxGeometry(bw - 0.01, 0.0012, 0.006), zip, bag, 0, 0.0074, -bd / 2 + 0.014)
+    put(new THREE.BoxGeometry(bw * 0.35, 0.001, bd * 0.3), tag, bag, bw * 0.15, 0.0074, 0.01)
+    bag.position.set((r() - 0.5) * 0.02, T + i * 0.0075, (r() - 0.5) * 0.02)
+    bag.rotation.y = (r() - 0.5) * 0.3
+    g.add(bag)
   }
   return g
 }
 
 /** A louvred plastic parts bin, open at the front (+x). Origin bottom centre. */
-function partsBin(color: number, fill: number, r: () => number, labelIdx: number): THREE.Group {
+function partsBin(color: number, fill: PartKind, r: () => number, labelIdx: number): THREE.Group {
   const g = new THREE.Group()
   const plastic = mat(color, 0.45)
   const D = 0.28
@@ -448,13 +465,10 @@ function partsBin(color: number, fill: number, r: () => number, labelIdx: number
   l.rotation.y = Math.PI / 2
   l.position.set(D / 2 + 0.0005, 0.04, 0)
   g.add(l)
-  // Contents: a heap of small things
-  const bits = mat(fill, 0.5)
-  const geo = new THREE.CylinderGeometry(0.008, 0.008, 0.016, 6)
-  for (let i = 0; i < 9; i++) {
-    const b = put(geo, bits, g, (r() - 0.6) * D * 0.7, 0.012 + r() * 0.02, (r() - 0.5) * W * 0.7)
-    b.rotation.set(r() * 3, r() * 3, r() * 3)
-  }
+  // Contents: a drift of real parts, deeper at the back.
+  const heap = buildPartHeap(fill, 44, D - 0.06, W - 0.035, 0.03, Math.floor(r() * 1000))
+  heap.position.set(-0.01, T, 0)
+  g.add(heap)
   return g
 }
 
@@ -545,7 +559,7 @@ export function buildShelving(length = 1.2, depth = 0.42): { group: THREE.Group;
       o.rotation.y = 0.05
       g.add(o)
     } else if (i === 1) {
-      const fills = [0xb8321f, 0x2f7bff, 0xd8c093, 0x35a96a, 0xf2c14e, 0x9aa1ad, 0x1d3f8f]
+      const fills: PartKind[] = ['led-red', 'led-blue', 'resistor', 'led-green', 'led-yellow', 'ceramic', 'electrolytic']
       const colors = [0x2f6fb5, 0x2f6fb5, 0xc8553d, 0x2f6fb5, 0xd9a22a, 0x2f6fb5, 0xc8553d]
       for (let k = 0; k < 7; k++) {
         const b = partsBin(colors[k], fills[k], r, [1, 3, 0, 9, 7, 10, 15][k])
