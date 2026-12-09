@@ -194,10 +194,13 @@ export function buildShop(): Shop {
   box(x1 + T - cursor, h, T, plasterMat, (cursor + x1 + T) / 2, h / 2, z1 + T / 2, true)
 
   // Wainscot, chair rail and skirting around the room.
+  // The right wall's run stops at the door casing on either side.
+  const doorGap = doorW / 2 + 0.065
   const runs: Array<[number, number, number, number]> = [
     [W, cx, z0, 0],
     [D, x0, cz, Math.PI / 2],
-    [D, x1, cz, Math.PI / 2],
+    [doorZ - doorGap - z0, x1, (z0 + doorZ - doorGap) / 2, Math.PI / 2],
+    [z1 - doorZ - doorGap, x1, (doorZ + doorGap + z1) / 2, Math.PI / 2],
   ]
   for (const [len, x, z, ry] of runs) {
     const inward = ry === 0 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(x === x0 ? 1 : -1, 0, 0)
@@ -276,10 +279,11 @@ export function buildShop(): Shop {
 
   // ── Left wall: shelving with stock, reading nook ─────────────
   const shelving = buildShelving(1.2, 0.42)
-  shelving.group.position.set(x0 + 0.24, 0, 0.55)
+  // Far enough out that the back bracing clears the chair rail.
+  shelving.group.position.set(x0 + 0.265, 0, 0.55)
   add(shelving.group, true)
   const pothos = buildPothos(0.21, 0.6)
-  pothos.position.set(x0 + 0.24, shelving.topY, 0.2)
+  pothos.position.set(x0 + 0.265, shelving.topY, 0.2)
   add(pothos, true)
   buildReadingNook(add, cyl, wood, darkMetal, x0)
 

@@ -350,7 +350,7 @@ const MANUAL: Record<ManualPage, string[]> = {
     'Knife (X) cuts copper and pops parts off.',
     'Click the blanks to change board size.',
     'Hover a part to see its numbers.',
-    'All ticked? Space picks up the board. Packing table is by the window.',
+    'Checklist done? Space picks up the board. Packing table’s by the window.',
   ],
   circuits: [
     'Out of + (red ring), through the parts, back to −.',

@@ -58,13 +58,14 @@ function castAll(g: THREE.Object3D, cast = true): void {
  * One canvas of printed stock labels; each label is a plane whose UVs pick
  * its cell, so every label in the room shares one material.
  */
-const LABELS = ['220Ω', 'LEDs', 'AAA', 'CAPS', '9V', 'MCU', 'WIRE', 'SW', 'BZ', '1kΩ', 'PCB', 'SOLDER', 'FUSES', 'SPARES', 'JUMPERS', '47Ω']
+const LABELS = ['220Ω', 'LEDs', 'AAA', 'CAPS', '9V', 'MCU', 'WIRE', 'SW', 'BZ', '1kΩ', 'PCB', 'SOLDER', 'FUSES', 'SPARES', 'JUMPERS', '47Ω', 'RED LED', 'BLU LED', 'GRN LED', 'YEL LED', '0.1µF', '100µF']
+const LABEL_ROWS = Math.ceil(LABELS.length / 4)
 let labelMat: THREE.MeshStandardMaterial | null = null
 function labelMaterial(): THREE.MeshStandardMaterial {
   if (labelMat) return labelMat
   const c = document.createElement('canvas')
   c.width = 512
-  c.height = 256
+  c.height = 64 * LABEL_ROWS
   const ctx = c.getContext('2d')!
   LABELS.forEach((text, i) => {
     const x = (i % 4) * 128
@@ -91,9 +92,9 @@ function labelMaterial(): THREE.MeshStandardMaterial {
 function label(i: number, w: number, h: number): THREE.Mesh {
   const g = new THREE.PlaneGeometry(w, h)
   const u0 = (i % 4) / 4
-  const v1 = 1 - Math.floor(i / 4) / 4
+  const v1 = 1 - Math.floor(i / 4) / LABEL_ROWS
   const uv = g.attributes.uv
-  for (let k = 0; k < uv.count; k++) uv.setXY(k, u0 + uv.getX(k) * 0.25, v1 - (1 - uv.getY(k)) * 0.25)
+  for (let k = 0; k < uv.count; k++) uv.setXY(k, u0 + uv.getX(k) * 0.25, v1 - (1 - uv.getY(k)) / LABEL_ROWS)
   return new THREE.Mesh(g, labelMaterial())
 }
 
@@ -562,7 +563,8 @@ export function buildShelving(length = 1.2, depth = 0.42): { group: THREE.Group;
       const fills: PartKind[] = ['led-red', 'led-blue', 'resistor', 'led-green', 'led-yellow', 'ceramic', 'electrolytic']
       const colors = [0x2f6fb5, 0x2f6fb5, 0xc8553d, 0x2f6fb5, 0xd9a22a, 0x2f6fb5, 0xc8553d]
       for (let k = 0; k < 7; k++) {
-        const b = partsBin(colors[k], fills[k], r, [1, 3, 0, 9, 7, 10, 15][k])
+        // Each label names what is in its bin.
+        const b = partsBin(colors[k], fills[k], r, [16, 17, 0, 18, 19, 20, 21][k])
         b.position.set(depth / 2 - 0.15, top, -length / 2 + 0.1 + k * 0.165)
         g.add(b)
       }
