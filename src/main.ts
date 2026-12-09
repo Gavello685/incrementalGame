@@ -562,6 +562,9 @@ function setScreenMode(mode: ScreenMode): void {
   press = null
   hud.setScreenMode(mode)
   scene.setCameraMode(mode)
+  // Standing up (E, or picking up a finished board) hands the mouse straight
+  // to mouselook. The key or click that got us here lets the browser allow it.
+  if (mode === 'walk' && !menu.isOpen) scene.rig.lockPointer()
   requestAnimationFrame(updateInsets)
   if (mode === 'walk') {
     scene.setGhost(null, null, 0, true)
