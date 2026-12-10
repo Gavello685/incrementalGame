@@ -774,9 +774,9 @@ function car(b: Batch, x: number, z: number, color: number, ry: number): void {
   cabin.translate(0, 0, -0.71)
   part(cabin, 0x2f3842, -0.1, 0.84, 0, 1.2)
   part(new RoundedBoxGeometry(1.42, 0.07, 1.5, 2, 0.03), color, -0.27, 1.37, 0)
-  // Pillars
+  // Door pillar: black trim standing proud of the glass so the two never fight.
   for (const s of [-1, 1]) {
-    part(boxG(0.08, 0.5, 0.06), color, -0.1, 1.1, s * 0.73)
+    part(boxG(0.07, 0.5, 0.06), 0x1b1e22, -0.1, 1.09, s * 0.75)
   }
   // Bumpers, lights, wheels.
   part(new RoundedBoxGeometry(0.16, 0.2, 1.7, 2, 0.06), 0x2b2f33, 1.92, 0.38, 0)
@@ -792,8 +792,12 @@ function car(b: Batch, x: number, z: number, color: number, ry: number): void {
       hub.rotateX(Math.PI / 2)
       part(hub, 0xb9bec4, wx, 0.32, s * 0.76, 1.1)
     }
-    // Wing mirror
-    part(boxG(0.12, 0.08, 0.14), color, 0.45, 0.92, s * 0.92)
+    // Wing mirror on a short stalk at the front corner of the side window.
+    part(boxG(0.06, 0.03, 0.1), 0x1b1e22, 0.74, 0.9, s * 0.89)
+    part(new RoundedBoxGeometry(0.07, 0.09, 0.13, 2, 0.025), color, 0.74, 0.93, s * 0.98)
+    // Door shut lines and handles on the flat of the flank.
+    for (const dx of [0.88, -0.1, -1.05]) part(boxG(0.012, 0.24, 0.004), 0x23272c, dx, 0.56, s * 0.861)
+    for (const hx of [0.62, -0.38]) part(boxG(0.14, 0.025, 0.012), 0xc9ced4, hx, 0.66, s * 0.864, 1.1)
   }
 }
 

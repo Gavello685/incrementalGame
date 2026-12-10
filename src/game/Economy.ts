@@ -139,7 +139,7 @@ export const UPGRADES: UpgradeDef[] = [
     id: 'big_board',
     category: 'workshop',
     name: 'Large Protoboards',
-    describe: () => 'Work on a 10×8 board — more room to route. Blanks cost a bit more.',
+    describe: () => 'Stock 10×8 blanks: room to route big jobs, at a higher cost per board.',
     baseCost: 120,
     costGrowth: 1,
     maxLevel: 1,
@@ -233,6 +233,13 @@ export const UPGRADES: UpgradeDef[] = [
 
 export const UPGRADE_BY_ID = new Map(UPGRADES.map((u) => [u.id, u]))
 
+export interface Delivery {
+  part: ComponentId
+  qty: number
+  /** Wall-clock time (ms) the parcel arrives. */
+  eta: number
+}
+
 export interface GameProgress {
   cash: number
   reputation: number
@@ -240,16 +247,120 @@ export interface GameProgress {
   /** Boards built by the production line (lifetime). */
   boardsProduced: number
   levels: Record<string, number>
+  /** Parts in the bins on the bench. */
+  stock: Partial<Record<ComponentId, number>>
+  /** Supplier orders on their way. */
+  deliveries: Delivery[]
+  /** Printed on every board and parcel. Empty until the papers are signed. */
+  businessName: string
 }
 
 export function createProgress(): GameProgress {
-  return {
-    cash: 0,
+  const p: GameProgress = {
+    cash: 10,
     reputation: 0,
     boardsShipped: 0,
     boardsProduced: 0,
     levels: {},
+    stock: {},
+    deliveries: [],
+    businessName: '',
   }
+  ensureStock(p)
+  return p
+}
+
+// ── Stock ──────────────────────────────────────────────────────
+
+/** How many come in one supplier pack. */
+export function packSize(id: ComponentId): number {
+  switch (familyOf(id)) {
+    case 'resistor':
+    case 'jumper':
+      return 10
+    case 'led':
+      return 8
+    case 'battery':
+      return 4
+    case 'capacitor':
+    case 'switch':
+      return 5
+    case 'buzzer':
+      return 3
+    case 'mcu':
+      return 2
+  }
+}
+
+/** A pack costs a little less than buying the parts one at a time. */
+export function packPrice(progress: GameProgress, id: ComponentId): number {
+  return roundMoney(partCost(progress, id) * packSize(id) * 0.9)
+}
+
+/** What a new bin starts with: the first pack is on the house. */
+export function starterStock(id: ComponentId): number {
+  return familyOf(id) === 'resistor' ? 6 : packSize(id)
+}
+
+/** The supplier runs a tab: you can order parts down to this much cash. */
+export const CREDIT_LIMIT = 20
+
+/** Give any unlocked part without a bin count its starter pack. */
+export function ensureStock(progress: GameProgress): void {
+  progress.stock ??= {}
+  progress.deliveries ??= []
+  progress.businessName ??= ''
+  for (const id of unlockedParts(progress)) {
+    if (progress.stock[id] === undefined) progress.stock[id] = starterStock(id)
+  }
+}
+
+export function stockOf(progress: GameProgress, id: ComponentId): number {
+  return progress.stock[id] ?? 0
+}
+
+export function onOrder(progress: GameProgress, id: ComponentId): number {
+  return progress.deliveries.filter((d) => d.part === id).reduce((s, d) => s + d.qty, 0)
+}
+
+export const DELIVERY_MS = 8000
+
+export function orderPack(progress: GameProgress, id: ComponentId, now = Date.now()): { ok: boolean; message: string } {
+  if (!unlockedParts(progress).includes(id)) return { ok: false, message: 'Not licensed yet' }
+  const price = packPrice(progress, id)
+  if (progress.cash - price < -CREDIT_LIMIT) return { ok: false, message: 'The supplier won’t extend more credit' }
+  progress.cash = roundMoney(progress.cash - price)
+  const last = progress.deliveries.reduce((m, d) => Math.max(m, d.eta), now)
+  progress.deliveries.push({ part: id, qty: packSize(id), eta: Math.max(now + DELIVERY_MS, last + 1500) })
+  return { ok: true, message: `Ordered ${packSize(id)} × ${COMPONENT_CATALOG[id].name} (${formatMoney(price)})` }
+}
+
+/** Move arrived parcels into the bins; returns what arrived. */
+export function receiveDeliveries(progress: GameProgress, now = Date.now()): Delivery[] {
+  const arrived = progress.deliveries.filter((d) => d.eta <= now)
+  if (!arrived.length) return arrived
+  progress.deliveries = progress.deliveries.filter((d) => d.eta > now)
+  for (const d of arrived) progress.stock[d.part] = stockOf(progress, d.part) + d.qty
+  return arrived
+}
+
+// ── Blank boards ───────────────────────────────────────────────
+
+export interface BlankSize {
+  w: number
+  h: number
+}
+
+/** Blank sizes on the bench; the largest needs the Large Protoboards upgrade. */
+export function blankSizes(progress: GameProgress): BlankSize[] {
+  const out: BlankSize[] = [{ w: 5, h: 4 }, { w: 6, h: 4 }, { w: 8, h: 6 }]
+  if (level(progress, 'big_board') > 0) out.push({ w: 10, h: 8 })
+  return out
+}
+
+/** Blank board price at list (no etching discount): 5¢ a pad. */
+export function blankList(w: number, h: number): number {
+  return roundMoney(w * h * 0.05)
 }
 
 export function level(progress: GameProgress, id: string): number {
@@ -271,6 +382,7 @@ export function orderSlots(progress: GameProgress): number {
   return 1 + level(progress, 'order_slot')
 }
 
+/** Largest blank on the bench. */
 export function benchBoardSize(progress: GameProgress): { w: number; h: number } {
   return level(progress, 'big_board') > 0 ? { w: 10, h: 8 } : { w: 8, h: 6 }
 }
@@ -339,10 +451,8 @@ export function partCost(progress: GameProgress, id: ComponentId): number {
 }
 
 export function blankCost(progress: GameProgress, width: number, height: number): number {
-  const area = width * height
-  const base = area <= 30 ? 1.5 : area <= 48 ? 2 : 3
   const fab = level(progress, 'pcb_fab') > 0 ? 0.4 : 1
-  return roundMoney(base * fab)
+  return roundMoney(blankList(width, height) * fab)
 }
 
 export interface BomLine {
@@ -391,13 +501,33 @@ export function billOfMaterials(progress: GameProgress, board: BoardState): Bom 
 
 /**
  * Star rating against the order's par cost (measured at list prices so
- * supplier discounts don't make stars trivial). The blank board is left
- * out so a larger protoboard isn't penalised.
+ * supplier discounts don't make stars trivial). The blank counts too: a
+ * smaller board than suggested earns some headroom, a bigger one costs it.
  */
 export function listPriceBom(board: BoardState): number {
-  let total = board.traces.length * TRACE_COST
+  let total = board.traces.length * TRACE_COST + blankList(board.width, board.height)
   for (const c of board.components) total += COMPONENT_CATALOG[c.type].unitCost
   return roundMoney(total)
+}
+
+/** Parts placed by you (customer-fitted ones come with the job). */
+export function partsUsedCost(progress: GameProgress, board: BoardState): number {
+  let total = 0
+  for (const c of board.components) if (!c.locked) total += partCost(progress, c.type)
+  return roundMoney(total)
+}
+
+/** Par including the suggested blank. */
+export function fullPar(spec: { par: number; board: { w: number; h: number } }): number {
+  return roundMoney(spec.par + blankList(spec.board.w, spec.board.h))
+}
+
+/** Cash that changes hands when a board ships: parts already came from stock. */
+export function shipCosts(progress: GameProgress, board: BoardState): { blank: number; copper: number } {
+  return {
+    blank: blankCost(progress, board.width, board.height),
+    copper: roundMoney(board.traces.length * TRACE_COST),
+  }
 }
 
 export function starsFor(listBom: number, par: number): 1 | 2 | 3 {

@@ -1,13 +1,14 @@
 import type * as THREE from 'three'
 
 /**
- * Render quality: 2 = sharp (up to 1.25 pixels per CSS pixel), 1 = native pixels,
+ * Render quality: 3 = ultra (up to 2×), 2 = sharp (up to 1.25 pixels per CSS pixel), 1 = native pixels,
  * 0 = reduced resolution. It starts at 2 and steps down on its own when
  * frames run slow for a few seconds; a forced level stops the adapting.
  */
-export type Quality = 0 | 1 | 2
+export type Quality = 0 | 1 | 2 | 3
 
-const PIXEL_RATIO: Record<Quality, number> = { 2: 1.25, 1: 1, 0: 0.75 }
+/** 3 (ultra) is only ever chosen by hand: full density on retina screens. */
+const PIXEL_RATIO: Record<Quality, number> = { 3: 2, 2: 1.25, 1: 1, 0: 0.75 }
 
 export class RenderQuality {
   level: Quality = 2

@@ -1,5 +1,5 @@
 import type { SerializedBoard } from '../game/Board.ts'
-import { createProgress, type GameProgress } from '../game/Economy.ts'
+import { createProgress, ensureStock, type GameProgress } from '../game/Economy.ts'
 import { resetOrderSeq, type ActiveOrder } from '../game/Orders.ts'
 import {
   createProductionState,
@@ -193,11 +193,16 @@ export function clearSave(): void {
 }
 
 export function restoreFromSave(data: SaveData): GameSnapshot {
+  const fresh = createProgress()
   const progress: GameProgress = {
-    ...createProgress(),
+    ...fresh,
     ...data.progress,
     levels: { ...(data.progress.levels ?? {}) },
+    stock: { ...(data.progress.stock ?? fresh.stock) },
+    deliveries: [...(data.progress.deliveries ?? [])],
+    businessName: data.progress.businessName ?? '',
   }
+  ensureStock(progress)
   const orders = (data.orders ?? []).filter((o) => o && o.spec && o.spec.key)
 
   let maxOrd = 0

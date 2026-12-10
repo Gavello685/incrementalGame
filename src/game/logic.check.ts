@@ -6,7 +6,7 @@
 import { addTrace, placeComponent, type BoardState } from './Board.ts'
 import { analyzeCircuit } from './Circuit.ts'
 import { ALL_COMPONENTS, type ComponentId } from './Components.ts'
-import { createProgress, listPriceBom, roundMoney } from './Economy.ts'
+import { createProgress, fullPar, listPriceBom, roundMoney } from './Economy.ts'
 import {
   boardForSpec,
   generateOrder,
@@ -146,7 +146,7 @@ for (const t of ORDER_TEMPLATES) {
     throw new Error(`FAIL: ${t.key} reference solution invalid\n  ${detail}\n  ${parts}`)
   }
   const cost = listPriceBom(b)
-  assert(cost <= t.par + 1e-6, `${t.key}: reference costs ${cost} > par ${t.par}`)
+  assert(cost <= fullPar(t) + 1e-6, `${t.key}: reference costs ${cost} > par ${fullPar(t)}`)
   assert(t.price > cost + 2, `${t.key}: price should leave profit`)
 }
 
@@ -284,6 +284,12 @@ for (const [label, unlocked, rep] of [['starter', starter, 0], ['starter-rep', s
   const bp = makeBlueprint(t, b, listPriceBom(b), 3)
   const s = lineStats(progress, bp)
   assert(s.profitPerMinute > 0, 'line is profitable on first light')
+  // The same layout on a bigger blank costs more to reproduce.
+  const big = boardForSpec(t, { w: 8, h: 6 })
+  for (const c of b.components) placeComponent(big, c.type, c.origin, c.rotation)
+  for (const tr of b.traces) addTrace(big, tr.a, tr.b)
+  const bigBp = makeBlueprint(t, big, listPriceBom(big), 3)
+  assert(lineStats(progress, bigBp).unitCost > s.unitCost, 'smaller blanks reproduce cheaper')
   console.log('logic.check', { firstLightBom: listPriceBom(b), linePerMinute: roundMoney(s.profitPerMinute) })
 }
 

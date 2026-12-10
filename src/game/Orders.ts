@@ -58,6 +58,7 @@ export interface OrderSpec {
   rep: number
   /** Parts + copper at list price for three stars. */
   par: number
+  /** Suggested blank. Jobs with fitted parts or mounting holes must use it. */
   board: { w: number; h: number }
   fixed?: FixedPart[]
   keepOut?: Array<[number, number]>
@@ -80,6 +81,8 @@ export interface ActiveOrder {
   spec: OrderSpec
   /** Work in progress on this order's board. */
   draft?: SerializedBoard
+  /** Where the order note lies on the desk: x, z (desk metres) and turn. */
+  note?: [number, number, number]
 }
 
 const FREE_FAMILIES: Family[] = ['resistor', 'jumper']
@@ -290,9 +293,15 @@ export function requiredParts(spec: OrderSpec): ComponentId[] {
   return Object.keys(spec.bom) as ComponentId[]
 }
 
+/** The customer supplies the panel: fitted parts or mounting holes fix its size. */
+export function sizeLocked(spec: OrderSpec): boolean {
+  return !!(spec.fixed?.length || spec.keepOut?.length)
+}
+
 /** A fresh board for an order: size, mounting holes and customer-fixed parts. */
-export function boardForSpec(spec: OrderSpec): BoardState {
-  const b = createBoard(spec.board.w, spec.board.h)
+export function boardForSpec(spec: OrderSpec, size: { w: number; h: number } = spec.board): BoardState {
+  const s = sizeLocked(spec) ? spec.board : size
+  const b = createBoard(s.w, s.h)
   b.keepOut = (spec.keepOut ?? []).map(([x, y]) => cellKey({ x, y }))
   for (const f of spec.fixed ?? []) placeComponent(b, f.type, { x: f.x, y: f.y }, f.rot, true)
   return b
@@ -527,6 +536,13 @@ export function validateOrder(
 
 let orderSeq = 0
 
+/** A comfortable blank for a generated job, from how busy it is. */
+function suggestBoard(complexity: number, traces: number, max: { w: number; h: number }): { w: number; h: number } {
+  const want = complexity + traces / 2
+  const size = want <= 5 ? { w: 6, h: 4 } : want <= 10 || max.w < 10 ? { w: 8, h: 6 } : { w: 10, h: 8 }
+  return { w: Math.min(size.w, max.w), h: Math.min(size.h, max.h) }
+}
+
 export function resetOrderSeq(value = 0): void {
   orderSeq = value
 }
@@ -543,7 +559,7 @@ export interface PoolContext {
 }
 
 function fits(spec: OrderSpec, ctx: PoolContext): boolean {
-  return spec.board.w <= ctx.board.w && spec.board.h <= ctx.board.h
+  return !sizeLocked(spec) || (spec.board.w <= ctx.board.w && spec.board.h <= ctx.board.h)
 }
 
 export function availableTemplates(ctx: PoolContext): OrderTemplate[] {
@@ -908,7 +924,7 @@ export function generateOrder(ctx: PoolContext, rand: () => number = Math.random
     price,
     rep: Math.min(9, 1 + Math.ceil(d.complexity / 1.5)),
     par,
-    board: { ...ctx.board },
+    board: suggestBoard(d.complexity, d.traces, ctx.board),
     bom: d.bom,
     outputs: d.outputs,
     maxResistors: d.maxResistors,
